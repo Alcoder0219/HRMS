@@ -360,7 +360,7 @@ router.get(
 router.post(
   '/assets',
   requirePermission(ACTIONS.CREATE),
-  validate(settlementSchemas.createAssetSchema),
+  validate(settlementSchemas.createAssetFormSchema),
   settlementController.createAsset,
 );
 

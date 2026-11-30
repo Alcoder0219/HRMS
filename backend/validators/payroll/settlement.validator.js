@@ -188,6 +188,26 @@ export const createAssetSchema = {
   }),
 };
 
+/**
+ * The Add asset form: as above, with Make, Model and Serial Number required.
+ * Trimmed first, so a value of only spaces is rejected as empty. Kept apart
+ * from `createAssetSchema`, which the Excel import also validates rows with.
+ */
+const requiredAssetText = (label) =>
+  Joi.string().trim().max(60).required().messages({
+    'any.required': `${label} is required`,
+    'string.empty': `${label} is required`,
+    'string.base': `${label} is required`,
+  });
+
+export const createAssetFormSchema = {
+  body: createAssetSchema.body.keys({
+    make: requiredAssetText('Make'),
+    model: requiredAssetText('Model'),
+    serialNumber: requiredAssetText('Serial number'),
+  }),
+};
+
 export const assignAssetSchema = {
   params: Joi.object({ id: objectId.required() }),
   body: Joi.object({
@@ -239,6 +259,7 @@ export default {
   cancelSchema,
   listSettlementsSchema,
   createAssetSchema,
+  createAssetFormSchema,
   assignAssetSchema,
   returnAssetSchema,
   lostAssetSchema,
