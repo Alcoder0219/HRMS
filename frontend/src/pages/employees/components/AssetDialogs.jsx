@@ -55,18 +55,39 @@ export const AssetFormDialog = ({ open, onClose, onSaved }) => {
   const [submitting, setSubmitting] = useState(false);
   // Optional: who the new asset is issued to. Left empty, it goes into stock.
   const [employee, setEmployee] = useState(null);
+  // Required fields the user has left, so their message shows only once visited.
+  const [touched, setTouched] = useState({});
 
   useEffect(() => {
     if (open) {
       setForm(EMPTY_ASSET);
       setError(null);
       setEmployee(null);
+      setTouched({});
     }
   }, [open]);
 
   const set = (field) => (event) => setForm((previous) => ({ ...previous, [field]: event.target.value }));
 
+  /** Make, Model and Serial Number are required; spaces alone do not count. */
+  const REQUIRED = { make: 'Make', model: 'Model', serialNumber: 'Serial number' };
+  const missing = Object.keys(REQUIRED).filter((field) => !form[field].trim());
+  const requiredProps = (field) => {
+    const showError = touched[field] && missing.includes(field);
+    return {
+      required: true,
+      onBlur: () => setTouched((previous) => ({ ...previous, [field]: true })),
+      error: showError,
+      helperText: showError ? `${REQUIRED[field]} is required` : undefined,
+    };
+  };
+
   const handleSubmit = async () => {
+    if (missing.length) {
+      setTouched(Object.fromEntries(Object.keys(REQUIRED).map((field) => [field, true])));
+      setError(`${missing.map((field) => REQUIRED[field]).join(', ')} ${missing.length === 1 ? 'is' : 'are'} required`);
+      return;
+    }
     setSubmitting(true);
     setError(null);
 
@@ -78,9 +99,9 @@ export const AssetFormDialog = ({ open, onClose, onSaved }) => {
         ...(form.assetCode.trim() ? { assetCode: form.assetCode.trim().toUpperCase() } : {}),
         name: form.name.trim(),
         category: form.category,
-        serialNumber: form.serialNumber.trim() || null,
-        make: form.make.trim() || null,
-        model: form.model.trim() || null,
+        serialNumber: form.serialNumber.trim(),
+        make: form.make.trim(),
+        model: form.model.trim(),
         ...(form.purchaseDate ? { purchaseDate: form.purchaseDate } : {}),
         purchaseCost: Number(form.purchaseCost) || 0,
         recoveryValue: Number(form.recoveryValue) || 0,
@@ -158,15 +179,21 @@ export const AssetFormDialog = ({ open, onClose, onSaved }) => {
         </Grid>
 
         <Grid size={{ xs: 12, sm: 4 }}>
-          <TextField label="Make" value={form.make} onChange={set('make')} fullWidth />
+          <TextField label="Make" value={form.make} onChange={set('make')} fullWidth {...requiredProps('make')} />
         </Grid>
 
         <Grid size={{ xs: 12, sm: 4 }}>
-          <TextField label="Model" value={form.model} onChange={set('model')} fullWidth />
+          <TextField label="Model" value={form.model} onChange={set('model')} fullWidth {...requiredProps('model')} />
         </Grid>
 
         <Grid size={{ xs: 12, sm: 6 }}>
-          <TextField label="Serial number" value={form.serialNumber} onChange={set('serialNumber')} fullWidth />
+          <TextField
+            label="Serial number"
+            value={form.serialNumber}
+            onChange={set('serialNumber')}
+            fullWidth
+            {...requiredProps('serialNumber')}
+          />
         </Grid>
 
         <Grid size={{ xs: 12, sm: 6 }}>
@@ -187,7 +214,7 @@ export const AssetFormDialog = ({ open, onClose, onSaved }) => {
 
         <Grid size={{ xs: 12, sm: 4 }}>
           <TextField
-            label="Purchase date"
+            label="Issue date"
             type="date"
             value={form.purchaseDate}
             onChange={set('purchaseDate')}

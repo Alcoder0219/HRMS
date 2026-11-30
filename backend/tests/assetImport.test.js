@@ -256,7 +256,8 @@ describe('asset Excel import', { skip: !reachable && 'MongoDB is not reachable o
     const created = await fetch(`${base}/payroll/assets`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${tokens.admin}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Hand-added desk', category: 'FURNITURE' }),
+      // Make, Model and Serial Number are required by the Add asset form.
+      body: JSON.stringify({ name: 'Hand-added desk', category: 'FURNITURE', make: 'Ikea', model: 'Bekant', serialNumber: 'DESK-0001' }),
     });
     assert.equal(created.status, 201);
 
