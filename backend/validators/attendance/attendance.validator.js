@@ -212,6 +212,10 @@ export const monthlyReportSchema = {
     hasOvertime: Joi.boolean(),
     minOvertimeMinutes: Joi.number().integer().min(0).max(100000),
 
+    // The Monthly Attendance employee name search. Optional; only the paged
+    // register reads it.
+    search: Joi.string().trim().max(100).allow(''),
+
     /* ------------------------------------------------- pagination ----- */
     // Optional. The monthly register pages only when one is given; every
     // other caller of this schema ignores them.

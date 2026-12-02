@@ -4,6 +4,7 @@ import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Chip from '@mui/material/Chip';
 import IconButton from '@mui/material/IconButton';
+import InputAdornment from '@mui/material/InputAdornment';
 import MenuItem from '@mui/material/MenuItem';
 import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
@@ -13,6 +14,7 @@ import Typography from '@mui/material/Typography';
 import CircularProgress from '@mui/material/CircularProgress';
 import DownloadIcon from '@mui/icons-material/FileDownloadOutlined';
 import EditIcon from '@mui/icons-material/EditOutlined';
+import SearchIcon from '@mui/icons-material/Search';
 
 import PageHeader from '@components/common/PageHeader.jsx';
 import EditAttendanceDialog from './components/EditAttendanceDialog.jsx';
@@ -68,7 +70,7 @@ const MonthlyAttendancePage = () => {
 
   // Shift and overtime filters. They are applied by the server with the page,
   // so the counts and pages always describe the filtered set.
-  const [filters, setFilters] = useState({ overtime: '', minOvertimeMinutes: '', shiftId: '' });
+  const [filters, setFilters] = useState({ overtime: '', search: '', shiftId: '' });
   const [editing, setEditing] = useState(null);
 
   // Pagination: employees per page, and which page. Every filter change, and a
@@ -81,28 +83,28 @@ const MonthlyAttendancePage = () => {
     setPage(1);
   };
 
-  // Typing a minimum is debounced, so one request follows the number rather
-  // than one per keystroke.
-  const [minOvertime, setMinOvertime] = useState('');
+  // The name search is debounced, so one request follows the typing rather
+  // than one per keystroke. It is searched by the server across every
+  // employee, before paging.
+  const [searchTerm, setSearchTerm] = useState('');
   useEffect(() => {
-    const timer = setTimeout(() => setMinOvertime(filters.minOvertimeMinutes), 400);
+    const timer = setTimeout(() => setSearchTerm(filters.search.trim()), 400);
     return () => clearTimeout(timer);
-  }, [filters.minOvertimeMinutes]);
+  }, [filters.search]);
 
   /** Everything the page asks the server for: the month, the filters, the page. */
-  const query = useMemo(() => {
-    const minimum = Number(minOvertime) || 0;
-    return {
+  const query = useMemo(
+    () => ({
       ...params,
       shiftId: filters.shiftId,
       ...(filters.overtime === 'with' ? { hasOvertime: true } : {}),
       ...(filters.overtime === 'without' ? { hasOvertime: false } : {}),
-      // Overtime is whole minutes, so "at least 30.5" is "at least 31".
-      ...(minimum > 0 ? { minOvertimeMinutes: Math.ceil(minimum) } : {}),
+      ...(searchTerm ? { search: searchTerm } : {}),
       page,
       limit,
-    };
-  }, [params, filters.shiftId, filters.overtime, minOvertime, page, limit]);
+    }),
+    [params, filters.shiftId, filters.overtime, searchTerm, page, limit],
+  );
 
   const reload = useCallback(
     () =>
@@ -178,14 +180,11 @@ const MonthlyAttendancePage = () => {
    * and keeps the filters working against a server that does not page yet.
    */
   const visibleRows = useMemo(() => {
-    const minimum = Number(filters.minOvertimeMinutes) || 0;
-
     return (register?.employees ?? []).filter((row) => {
       const overtime = row.totals?.overtimeMinutes ?? 0;
 
       if (filters.overtime === 'with' && overtime <= 0) return false;
       if (filters.overtime === 'without' && overtime > 0) return false;
-      if (minimum > 0 && overtime < minimum) return false;
       if (filters.shiftId && row.employee?.shiftId !== filters.shiftId) return false;
 
       return true;
@@ -313,12 +312,21 @@ const MonthlyAttendancePage = () => {
         </TextField>
 
         <TextField
-          type="number"
-          label="Minimum OT (minutes)"
-          value={filters.minOvertimeMinutes}
-          onChange={setFilter('minOvertimeMinutes')}
-          sx={{ maxWidth: 190 }}
-          slotProps={{ htmlInput: { min: 0, step: 15 } }}
+          type="search"
+          value={filters.search}
+          onChange={setFilter('search')}
+          placeholder="Search employee by name..."
+          sx={{ maxWidth: 260 }}
+          slotProps={{
+            htmlInput: { 'aria-label': 'Search employee by name' },
+            input: {
+              startAdornment: (
+                <InputAdornment position="start">
+                  <SearchIcon fontSize="small" />
+                </InputAdornment>
+              ),
+            },
+          }}
         />
       </Stack>
 
@@ -564,7 +572,7 @@ const MonthlyAttendancePage = () => {
         {visibleRows.length === 0 && !loading && (
           <Box sx={{ p: 4, textAlign: 'center' }}>
             <Typography variant="body2" color="text.secondary">
-              No employees match this selection.
+              {searchTerm ? 'No employees found.' : 'No employees match this selection.'}
             </Typography>
           </Box>
         )}
