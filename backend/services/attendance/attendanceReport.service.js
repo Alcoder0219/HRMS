@@ -129,10 +129,31 @@ const loadReportEmployees = (filter) =>
  * Ordered by employee code with the id as a tie-breaker, so every page sees the
  * same sequence and no employee is repeated or skipped between pages.
  */
-const registerPage = async (req, { year, month, departmentId, unitId, employeeId, shiftId, hasOvertime, minOvertimeMinutes, page, limit }) => {
+/**
+ * The Monthly Attendance name search, as an Employee filter: every word typed
+ * must appear, in any case, somewhere in the first, middle or last name -- so
+ * "baraka", "assawe" and "Baraka Massawe" all find Baraka Massawe.
+ */
+const nameSearchFilter = (search) => {
+  const words = String(search ?? '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return null;
+  return {
+    $and: words.map((word) => {
+      const pattern = new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      return { $or: [{ firstName: pattern }, { middleName: pattern }, { lastName: pattern }] };
+    }),
+  };
+};
+
+const registerPage = async (req, { year, month, departmentId, unitId, employeeId, shiftId, hasOvertime, minOvertimeMinutes, search, page, limit }) => {
   const { from, to } = monthWindow(year, month);
 
-  const ordered = await Employee.find(scopedEmployeeFilter(req, { departmentId, unitId, employeeId, shiftId }))
+  // The name search narrows within the scope and the other filters, before paging.
+  const employeeFilter = scopedEmployeeFilter(req, { departmentId, unitId, employeeId, shiftId });
+  const byName = nameSearchFilter(search);
+  if (byName) employeeFilter.$and.push(byName);
+
+  const ordered = await Employee.find(employeeFilter)
     .select('_id')
     .sort({ employeeCode: 1, _id: 1 })
     .lean();
@@ -219,7 +240,7 @@ const weeklyOffsByEmployee = ({ year, month, employees, records, holidays, weekl
  * that is the difference between 1 round trip and 500.
  */
 export const monthlyRegister = async (
-  { year, month, departmentId, unitId, employeeId, shiftId, hasOvertime, minOvertimeMinutes, page, limit },
+  { year, month, departmentId, unitId, employeeId, shiftId, hasOvertime, minOvertimeMinutes, search, page, limit },
   req,
 ) => {
   const { from, to, daysInMonth } = monthWindow(year, month);
@@ -238,7 +259,7 @@ export const monthlyRegister = async (
    */
   const paged = page !== undefined || limit !== undefined;
   const { employees, pagination } = paged
-    ? await registerPage(req, { year, month, departmentId, unitId, employeeId, shiftId, hasOvertime, minOvertimeMinutes, page, limit })
+    ? await registerPage(req, { year, month, departmentId, unitId, employeeId, shiftId, hasOvertime, minOvertimeMinutes, search, page, limit })
     : { employees: await scopedEmployees(req, { departmentId, unitId, employeeId }), pagination: undefined };
 
   if (!employees.length) {

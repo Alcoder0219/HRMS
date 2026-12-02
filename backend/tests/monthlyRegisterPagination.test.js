@@ -308,4 +308,63 @@ describe('Monthly Attendance pagination', { skip: !reachable && 'MongoDB is not 
     book.worksheets[0].eachRow((row) => row.values.forEach((value) => typeof value === 'string' && /^EMP\d{5}$/.test(value) && codes.add(value)));
     assert.equal(codes.size, PEOPLE_A, 'every unit A employee, not one page');
   });
+
+  /* ------------------------------------------------ employee name search -- */
+
+  /** The full register narrowed by name: every word in the name, any case. */
+  const byName = (rows, term) => {
+    const words = term.toLowerCase().split(/\s+/).filter(Boolean);
+    return rows.filter((row) => words.every((word) => row.employee.fullName.toLowerCase().includes(word)));
+  };
+
+  test('name search: full, partial and any-case names find the same employees as the full register', async () => {
+    const everyone = (await register('admin')).employees;
+    for (const term of ['A12 Person', 'a12', 'person a12', 'A12', 'b7']) {
+      const expected = byName(everyone, term);
+      assert.ok(expected.length > 0, `"${term}" has matches to test`);
+      const { first, rows } = await allPages('admin', `&search=${encodeURIComponent(term)}`, 25);
+      assert.equal(first.pagination.total, expected.length, `"${term}" total`);
+      assert.deepEqual(rows, expected, `"${term}" rows, order and totals`);
+    }
+  });
+
+  test('name search covers every employee, not one page: matches run across several pages', async () => {
+    const expected = byName((await register('admin')).employees, 'a1');
+    assert.ok(expected.length > 50);
+    const { first, rows } = await allPages('admin', '&search=a1', 25);
+    assert.equal(first.pagination.totalPages, Math.ceil(expected.length / 25));
+    assert.deepEqual(rows, expected);
+  });
+
+  test('name search combines with unit, department, shift and overtime', async () => {
+    const unitA = String(units.A._id);
+    const night = String(shifts.night._id);
+    const reference = (await register('admin', `&unitId=${unitA}&departmentId=${departments.ops._id}`)).employees;
+    const expected = byName(screenFilter(reference, { overtime: 'with', shiftId: night }), 'a1');
+    const { first, rows } = await allPages(
+      'admin',
+      `&unitId=${unitA}&departmentId=${departments.ops._id}&shiftId=${night}&hasOvertime=true&search=a1`,
+      25,
+    );
+    assert.equal(first.pagination.total, expected.length);
+    assert.deepEqual(rows, expected);
+
+    // A unit B name in unit A finds nobody.
+    assert.equal((await register('admin', `&unitId=${unitA}&search=b7&page=1&limit=25`)).pagination.total, 0);
+  });
+
+  test('name search: no match is an empty page; an empty search is the full register', async () => {
+    const none = await register('admin', '&search=zzzz&page=1&limit=25');
+    assert.equal(none.pagination.total, 0);
+    assert.deepEqual(none.employees, []);
+
+    const blank = await register('admin', '&search=&page=1&limit=25');
+    const unsearched = await register('admin', '&page=1&limit=25');
+    assert.deepEqual(blank, unsearched);
+  });
+
+  test('name search cannot widen a restricted user’s reach', async () => {
+    const { first } = await allPages('hrA', '&search=b', 25);
+    assert.equal(first.employees.some((row) => row.employee.fullName.startsWith('B')), false);
+  });
 });
