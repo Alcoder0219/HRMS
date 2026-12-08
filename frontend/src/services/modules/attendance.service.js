@@ -80,6 +80,10 @@ const attendanceService = {
   transactionReport: (params) => axiosClient.get(url('/reports/transactions'), { params: clean(params) }),
   exportTransactionReportPdf: (params) =>
     axiosClient.get(url('/reports/transactions/pdf'), { params: clean(params), responseType: 'blob' }),
+  // Weekly Report: per active unit and day, and the same as an Excel workbook.
+  weeklyReport: (params) => axiosClient.get(url('/reports/weekly'), { params: clean(params) }),
+  exportWeeklyReport: (params) =>
+    axiosClient.get(url('/reports/weekly/export'), { params: clean(params), responseType: 'blob' }),
   monthlyRegister: (params) => axiosClient.get(url('/reports/monthly'), { params: clean(params) }),
   monthlySummary: (params) => axiosClient.get(url('/reports/summary'), { params: clean(params) }),
   // A year of overtime totals in one request, for the dashboard's trend chart.

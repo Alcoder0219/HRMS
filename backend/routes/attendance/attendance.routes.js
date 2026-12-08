@@ -4,6 +4,7 @@ import controller from '../../controllers/attendance/attendance.controller.js';
 import regularizationController from '../../controllers/attendance/regularization.controller.js';
 import sheetController from '../../controllers/attendance/attendanceSheet.controller.js';
 import transactionController from '../../controllers/attendance/transactionReport.controller.js';
+import weeklyController from '../../controllers/attendance/weeklyReport.controller.js';
 import validate from '../../middlewares/validate.js';
 import { requirePermission } from '../../middlewares/authorize.js';
 import { spreadsheetUpload } from '../../config/multer.js';
@@ -227,6 +228,21 @@ router.get(
   requirePermission(ACTIONS.EXPORT),
   validate(schemas.transactionReportSchema),
   transactionController.transactionReportPdf,
+);
+
+// Weekly Report: per active unit and day -- absent, early, late, missing punch.
+router.get(
+  '/reports/weekly',
+  requirePermission(ACTIONS.READ),
+  validate(schemas.weeklyReportSchema),
+  weeklyController.weeklyReport,
+);
+
+router.get(
+  '/reports/weekly/export',
+  requirePermission(ACTIONS.EXPORT),
+  validate(schemas.weeklyReportSchema),
+  weeklyController.exportWeeklyReport,
 );
 
 /* -------------------------------------------------------- regularization -- */

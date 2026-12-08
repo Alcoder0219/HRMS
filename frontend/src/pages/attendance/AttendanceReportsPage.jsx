@@ -14,7 +14,7 @@ import DownloadIcon from '@mui/icons-material/FileDownloadOutlined';
 import PdfIcon from '@mui/icons-material/PictureAsPdfOutlined';
 
 import PageHeader from '@components/common/PageHeader.jsx';
-import TransactionReportTab from './components/TransactionReportTab.jsx';
+import WeeklyReportTab from './components/WeeklyReportTab.jsx';
 import ReportPagination, { REPORT_PAGE_SIZES } from './components/ReportPagination.jsx';
 import DataTable from '@components/common/DataTable.jsx';
 import { useAppDispatch, useAppSelector } from '@hooks/useRedux.js';
@@ -60,7 +60,7 @@ const AttendanceReportsPage = () => {
   const masters = useAppSelector(selectMasters);
 
   const [tab, setTab] = useState('summary');
-  const [transactionsOpened, setTransactionsOpened] = useState(false);
+  const [weeklyOpened, setWeeklyOpened] = useState(false);
   const [params, setParams] = useState({
     year: now.getFullYear(),
     month: now.getMonth() + 1,
@@ -107,8 +107,8 @@ const AttendanceReportsPage = () => {
   };
 
   const load = useCallback(() => {
-    // The Transaction Report tab loads its own data.
-    if (tab === 'transactions') return;
+    // The Weekly Report tab loads its own data.
+    if (tab === 'weekly') return;
 
     setLoading(true);
     setError(null);
@@ -423,8 +423,8 @@ const AttendanceReportsPage = () => {
           { label: 'Reports' },
         ]}
         actions={
-          // The Transaction Report carries its own Export PDF beside its filters.
-          tab !== 'transactions' && (
+          // The Weekly Report carries its own Export Excel beside its filters.
+          tab !== 'weekly' && (
           <Stack direction="row" spacing={1} data-print="hide">
             <Button size="small" startIcon={<DownloadIcon />} onClick={() => download('excel')} disabled={busy}>
               Excel
@@ -453,13 +453,13 @@ const AttendanceReportsPage = () => {
       <Tabs
         value={tab}
         onChange={(_event, next) => {
-          if (next === 'transactions') setTransactionsOpened(true);
+          if (next === 'weekly') setWeeklyOpened(true);
           setTab(next);
         }}
         sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }}
       >
         <Tab value="summary" label="Monthly summary" />
-        <Tab value="transactions" label="Transaction Report" />
+        <Tab value="weekly" label="Weekly Report" />
         <Tab value="grouped" label="By department / unit" />
         <Tab value="late" label="Late coming" />
         <Tab value="early" label="Early going" />
@@ -471,13 +471,13 @@ const AttendanceReportsPage = () => {
 
       {/* Kept mounted once opened, so its unit, date and page survive a
           visit to another tab; hidden while another tab is showing. */}
-      {(tab === 'transactions' || transactionsOpened) && (
-        <Box sx={{ display: tab === 'transactions' ? 'block' : 'none' }}>
-          <TransactionReportTab units={masters?.units ?? []} />
+      {(tab === 'weekly' || weeklyOpened) && (
+        <Box sx={{ display: tab === 'weekly' ? 'block' : 'none' }}>
+          <WeeklyReportTab units={masters?.units ?? []} />
         </Box>
       )}
 
-      {tab !== 'transactions' && (
+      {tab !== 'weekly' && (
       <>
       <Stack direction="row" spacing={1} sx={{ mb: 2 }} flexWrap="wrap" useFlexGap data-print="hide">
         {isRangeTab ? (

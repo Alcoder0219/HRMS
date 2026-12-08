@@ -71,7 +71,7 @@ export const slicePage = (rows, query) => {
 export const withoutPaging = ({ page, limit, ...query } = {}) => query;
 
 /** The Employee filter for this caller: scope first, then the requested slice. */
-const scopedEmployeeFilter = (req, filters = {}) => {
+export const scopedEmployeeFilter = (req, filters = {}) => {
   const scope = buildScopeFilter(req, {
     ownerField: '_id',
     managerField: 'reportingManagerId',
@@ -726,7 +726,7 @@ export const exportMonthlySummary = async (query, req) => {
  * interest. Writing four near-identical pipelines would be four places to fix
  * the next time scope handling changes.
  */
-const DAY_REPORTS = {
+export const DAY_REPORTS = {
   LATE: { match: { lateMinutes: { $gt: 0 } }, metric: '$lateMinutes', label: 'Late minutes' },
   EARLY: { match: { earlyGoingMinutes: { $gt: 0 } }, metric: '$earlyGoingMinutes', label: 'Early minutes' },
   OVERTIME: { match: { overtimeMinutes: { $gt: 0 } }, metric: '$overtimeMinutes', label: 'Overtime minutes' },
