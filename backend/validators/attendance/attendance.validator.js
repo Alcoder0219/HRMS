@@ -236,6 +236,24 @@ export const transactionReportSchema = {
   }),
 };
 
+/** The Weekly Report: every active unit ("ALL") or one, over any span of days. */
+export const weeklyReportSchema = {
+  query: Joi.object({
+    unitId: Joi.alternatives().try(Joi.string().valid('ALL'), objectId).required().messages({
+      'any.required': 'Choose a unit',
+      'alternatives.match': 'Choose a unit',
+    }),
+    from: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).required().messages({
+      'string.pattern.base': 'Start date must be YYYY-MM-DD',
+      'any.required': 'Choose a start date',
+    }),
+    to: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).required().messages({
+      'string.pattern.base': 'End date must be YYYY-MM-DD',
+      'any.required': 'Choose an end date',
+    }),
+  }),
+};
+
 export const exceptionReportSchema = {
   query: Joi.object({
     from: Joi.date().required(),
@@ -455,6 +473,7 @@ export default {
   monthlyReportSchema,
   exceptionReportSchema,
   transactionReportSchema,
+  weeklyReportSchema,
   idParamSchema,
   biometricSchema,
   lockPeriodSchema,
