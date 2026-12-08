@@ -319,6 +319,164 @@ describe('8081 (committed gateway) vs 8082 (test copy), side by side', { skip: !
   });
 });
 
+/**
+ * The value to deploy once both Farion terminals were found running at UTC+8
+ * after connecting: the K40PRO and both Farion machines get no Date header;
+ * the MB360 and every other terminal keep it. Compared against the gateway as
+ * it runs today (K40PRO only), so the only difference is the two Farions' Date.
+ */
+const FARION_ICDV = 'CGT9221760243';
+const FARION_SABA_SABA = 'ZTC8235000024';
+const NO_DATE_SERIALS = [K40PRO, FARION_ICDV, FARION_SABA_SABA];
+const DEPLOY_VALUE = NO_DATE_SERIALS.join(',');
+// The other registered terminals, and one nobody has registered.
+const KEEP_DATE_SERIALS = [MB360, OTHER, 'ZHM2250900185', 'ABC1234567890'];
+
+describe(`gateway with NO_DATE_HEADER_SERIALS=${DEPLOY_VALUE} (the value to deploy)`, () => {
+  let upstream;
+  let today;
+  let deploy;
+
+  before(async () => {
+    upstream = await startUpstream();
+    today = await startGateway({ upstream: upstream.url, omit: K40PRO });
+    deploy = await startGateway({ upstream: upstream.url, omit: DEPLOY_VALUE });
+  });
+
+  after(async () => {
+    await Promise.all([stop(today), stop(deploy)]);
+    await new Promise((resolve) => upstream.server.close(resolve));
+  });
+
+  test('1–3. the K40PRO and both Farion terminals get no Date header on any path, with status and body relayed', async () => {
+    for (const serial of NO_DATE_SERIALS) {
+      for (const [method, template] of EVERY_PATH) {
+        const body = method === 'POST' ? ATTLOG : undefined;
+        const response = await call(deploy.url, template.replace('{SN}', serial), { method, body });
+        assert.equal(response.headers.date, undefined, `${serial} ${method} ${template}`);
+        assert.ok(!response.rawHeaders.some((name) => name.toLowerCase() === 'date'), `${serial}: not even an empty Date header`);
+      }
+      const handshake = await call(deploy.url, `/iclock/cdata?SN=${serial}&options=all&pushver=2.4.1`);
+      assert.equal(handshake.status, 200);
+      assert.equal(handshake.body, `GET OPTION FROM: ${serial}\nATTLOGStamp=None\nDelay=30`);
+    }
+  });
+
+  test('4–5. the MB360, the other registered terminals and an unknown serial keep a real Date header on every path', async () => {
+    for (const serial of KEEP_DATE_SERIALS) {
+      for (const [method, template] of EVERY_PATH) {
+        const body = method === 'POST' ? ATTLOG : undefined;
+        const response = await call(deploy.url, template.replace('{SN}', serial), { method, body });
+        assert.match(response.headers.date ?? '', /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/, `${serial} ${method} ${template}`);
+        assert.ok(Math.abs(new Date(response.headers.date) - Date.now()) < 5_000, `${serial}: the real time`);
+      }
+    }
+    assert.ok((await call(deploy.url, '/iclock/getrequest')).headers.date, 'no serial at all keeps Date');
+  });
+
+  test('4. the MB360 and every other terminal get exactly what the gateway gives them today', async () => {
+    for (const serial of KEEP_DATE_SERIALS) {
+      for (const [method, template] of EVERY_PATH) {
+        const body = method === 'POST' ? ATTLOG : undefined;
+        const before = comparable(await call(today.url, template.replace('{SN}', serial), { method, body }));
+        const after = comparable(await call(deploy.url, template.replace('{SN}', serial), { method, body }));
+        assert.deepEqual(after, before, `${serial} ${method} ${template}`);
+      }
+    }
+  });
+
+  test('the K40PRO is unchanged from today; each Farion gets what it gets today minus only the Date header', async () => {
+    const withoutDate = (headers) =>
+      headers.filter((value, index, all) => !(index % 2 === 0 && value.toLowerCase() === 'date') && !(index % 2 === 1 && all[index - 1].toLowerCase() === 'date'));
+    for (const [method, template] of EVERY_PATH) {
+      const body = method === 'POST' ? ATTLOG : undefined;
+      const k40Today = comparable(await call(today.url, template.replace('{SN}', K40PRO), { method, body }));
+      const k40Deploy = comparable(await call(deploy.url, template.replace('{SN}', K40PRO), { method, body }));
+      assert.deepEqual(k40Deploy, k40Today, `K40PRO ${method} ${template}`);
+
+      for (const serial of [FARION_ICDV, FARION_SABA_SABA]) {
+        const before = comparable(await call(today.url, template.replace('{SN}', serial), { method, body }));
+        const after = comparable(await call(deploy.url, template.replace('{SN}', serial), { method, body }));
+        assert.equal(after.status, before.status, `${serial} ${method} ${template}`);
+        assert.equal(after.body, before.body, `${serial} ${method} ${template}`);
+        assert.deepEqual(after.headers, withoutDate(before.headers), `${serial} ${method} ${template}`);
+      }
+    }
+  });
+
+  test('6–7. every terminal still forwards ATTLOG, OPERLOG, polling and heartbeats, payloads byte for byte', async () => {
+    const OPERLOG = 'USER PIN=7\tName=Test\tPri=0\tPasswd=\tCard=\tGrp=1\n';
+    for (const serial of [...NO_DATE_SERIALS, MB360]) {
+      upstream.received.length = 0;
+      await call(deploy.url, `/iclock/cdata?SN=${serial}&table=ATTLOG&Stamp=9999`, { method: 'POST', body: ATTLOG });
+      await call(deploy.url, `/iclock/cdata?SN=${serial}&table=OPERLOG&OpStamp=9999`, { method: 'POST', body: OPERLOG });
+      await call(deploy.url, `/iclock/getrequest?SN=${serial}`);
+      await call(deploy.url, `/iclock/ping?SN=${serial}`);
+      await call(deploy.url, `/iclock/devicecmd?SN=${serial}`, { method: 'POST', body: 'ID=1&Return=0&CMD=INFO' });
+
+      assert.deepEqual(
+        upstream.received.map((request) => `${request.method} ${request.url}`),
+        [
+          `POST /iclock/cdata?SN=${serial}&table=ATTLOG&Stamp=9999`,
+          `POST /iclock/cdata?SN=${serial}&table=OPERLOG&OpStamp=9999`,
+          `GET /iclock/getrequest?SN=${serial}`,
+          `GET /iclock/ping?SN=${serial}`,
+          `POST /iclock/devicecmd?SN=${serial}`,
+        ],
+        serial,
+      );
+      assert.equal(upstream.received[0].body, ATTLOG, `${serial}: the punch and its time text are untouched`);
+      assert.equal(upstream.received[1].body, OPERLOG, `${serial}: OPERLOG untouched`);
+      assert.equal(upstream.received[4].body, 'ID=1&Return=0&CMD=INFO', `${serial}: command reply untouched`);
+      upstream.received.forEach((request) => {
+        assert.equal(request.headers['x-adms-gateway-token'], TOKEN, `${serial}: token still added`);
+        assert.equal(request.headers['x-adms-device-ip'], '127.0.0.1', `${serial}: device address still passed`);
+      });
+    }
+  });
+
+  test('the serials match however a terminal writes them, and only exactly', async () => {
+    for (const serial of [FARION_ICDV, FARION_SABA_SABA]) {
+      assert.equal((await call(deploy.url, `/iclock/getrequest?SN=${serial.toLowerCase()}`)).headers.date, undefined);
+      assert.equal((await call(deploy.url, `/iclock/getrequest?sn=${serial}`)).headers.date, undefined);
+      assert.ok((await call(deploy.url, `/iclock/getrequest?SN=${serial}X`)).headers.date, `${serial}X is another terminal`);
+      assert.ok((await call(deploy.url, `/iclock/getrequest?SN=${serial.slice(0, -1)}`)).headers.date, 'a shorter serial is another terminal');
+    }
+  });
+
+  test('spaces around the commas are tolerated, and the startup log names all three terminals', async () => {
+    assert.ok(deploy.lines.some((line) => line.includes(`"noDateHeaderFor":${JSON.stringify(NO_DATE_SERIALS)}`)));
+    const spaced = await startGateway({ upstream: upstream.url, omit: ` ${K40PRO} , ${FARION_ICDV} ,${FARION_SABA_SABA} ` });
+    try {
+      for (const serial of NO_DATE_SERIALS) assert.equal((await call(spaced.url, `/iclock/getrequest?SN=${serial}`)).headers.date, undefined);
+      assert.ok((await call(spaced.url, `/iclock/getrequest?SN=${MB360}`)).headers.date);
+    } finally {
+      await stop(spaced);
+    }
+  });
+
+  test('a refused address (403) and an unreachable HRMS (502) also omit Date for all three only', async () => {
+    const deadPort = await freePort();
+    const refusing = await startGateway({ upstream: `http://127.0.0.1:${deadPort}`, omit: DEPLOY_VALUE, allowed: '10.0.0.1' });
+    const unreachable = await startGateway({ upstream: `http://127.0.0.1:${deadPort}`, omit: DEPLOY_VALUE });
+    try {
+      for (const serial of NO_DATE_SERIALS) {
+        const forbidden = await call(refusing.url, `/iclock/getrequest?SN=${serial}`);
+        assert.equal(forbidden.status, 403);
+        assert.equal(forbidden.headers.date, undefined);
+        const down = await call(unreachable.url, `/iclock/getrequest?SN=${serial}`);
+        assert.equal(down.status, 502, 'the terminal still sees the failure and retries');
+        assert.equal(down.headers.date, undefined);
+      }
+      assert.ok((await call(refusing.url, `/iclock/getrequest?SN=${MB360}`)).headers.date);
+      assert.ok((await call(unreachable.url, `/iclock/getrequest?SN=${MB360}`)).headers.date);
+    } finally {
+      await stop(refusing);
+      await stop(unreachable);
+    }
+  });
+});
+
 describe('gateway error replies to the K40PRO', () => {
   test('a refused address (403) and an unreachable HRMS (502) also omit Date for the K40PRO only', async () => {
     const deadPort = await freePort();
