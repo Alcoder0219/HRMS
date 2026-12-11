@@ -16,6 +16,7 @@ const POPULATE = [
   { path: 'departmentId', select: 'name code' },
   { path: 'designationId', select: 'name code level' },
   { path: 'shiftId', select: 'name code startTime endTime' },
+  { path: 'shiftIds', select: 'name code startTime endTime' },
   { path: 'reportingManagerId', select: 'firstName lastName employeeCode employeeId' },
   // Added alongside the originals; a record without them simply resolves null.
   { path: 'unitId', select: 'name code city state' },

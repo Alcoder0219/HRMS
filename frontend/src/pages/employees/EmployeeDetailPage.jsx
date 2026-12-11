@@ -39,6 +39,7 @@ import employeeService from '@services/modules/employee.service.js';
 import { formatDate, formatDateTime, formatCurrency, humanize, emptyDash } from '@utils/format.js';
 import { ROLE_LABELS } from '@utils/roles.js';
 import { employeeIdentifiers } from '@utils/dataGrid.js';
+import { assignedShifts } from '@utils/shiftAssignment.js';
 import { PATHS } from '@routes/paths.js';
 
 /** Label/value pair. Masked values arrive pre-masked from the API. */
@@ -233,7 +234,12 @@ const EmployeeDetailPage = () => {
             <Detail label="Employee ID" value={employee.employeeId} />
             <Detail label="Department" value={employee.departmentId?.name} />
             <Detail label="Designation" value={employee.designationId?.name} />
-            <Detail label="Shift" value={employee.shiftId?.name} />
+            <Detail
+              label="Assigned shifts"
+              value={assignedShifts(employee)
+                .map((shift, _index, all) => (all.length > 1 && shift._id === employee.shiftId?._id ? `${shift.name} (primary)` : shift.name))
+                .join(', ')}
+            />
             <Detail
               label="Reporting manager"
               value={

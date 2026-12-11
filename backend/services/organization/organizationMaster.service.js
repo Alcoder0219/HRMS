@@ -227,7 +227,8 @@ export const MASTERS = {
           : [],
       isActive: boolean,
     },
-    references: [{ Model: Employee, field: 'shiftId', label: 'employee' }],
+    // Assigned as the primary shift or as one of several; one employee either way.
+    references: [{ Model: Employee, field: 'shiftId', orField: 'shiftIds', label: 'employee' }],
     columns: [
       { header: 'Name', key: 'name', width: 24 },
       { header: 'Code', key: 'code', width: 14 },
@@ -369,8 +370,8 @@ const countReferences = async (master, id) => {
   if (!master.references?.length) return { total: 0, breakdown: [] };
 
   const counts = await Promise.all(
-    master.references.map(async ({ Model, field, label }) => {
-      const filter = { [field]: id };
+    master.references.map(async ({ Model, field, orField, label }) => {
+      const filter = orField ? { $or: [{ [field]: id }, { [orField]: id }] } : { [field]: id };
       // Soft-deleted employees are not a reason to block a delete.
       if (Model.schema.path('deletedAt')) filter.deletedAt = null;
 

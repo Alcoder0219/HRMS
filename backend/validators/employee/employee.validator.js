@@ -290,7 +290,10 @@ const employeeBody = {
 
   departmentId: optionalObjectId,
   designationId: optionalObjectId,
+  // The primary shift, and every shift assigned. Which may be primary, and that
+  // each exists, is checked by services/employee/shiftAssignment.service.js.
   shiftId: optionalObjectId,
+  shiftIds: Joi.array().items(objectId),
   reportingManagerId: optionalObjectId,
   unitId: optionalObjectId,
   gradeId: optionalObjectId,

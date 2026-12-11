@@ -51,7 +51,9 @@ import {
   PORTAL_ROLE_OPTIONS,
   PORTAL_STATUS_OPTIONS,
 } from '@utils/employeeOptions.js';
+import { assignedShifts, needsPrimaryShift, toShiftFields } from '@utils/shiftAssignment.js';
 import { PATHS } from '@routes/paths.js';
+import AssignedShiftsField from './components/AssignedShiftsField.jsx';
 import EmployeeDocumentsTab from './components/EmployeeDocumentsTab.jsx';
 
 // Existing tabs are untouched and keep their order; the new sections are
@@ -67,6 +69,8 @@ const TABS = [
   // Appended, so every existing tab index is unchanged.
   'Documents',
 ];
+
+const EMPLOYMENT_TAB = TABS.indexOf('Employment');
 
 /** The index of the Documents tab, named rather than repeated as a literal. */
 const DOCUMENTS_TAB = TABS.indexOf('Documents');
@@ -114,6 +118,7 @@ const EMPTY = {
   departmentId: '',
   designationId: '',
   shiftId: '',
+  shiftIds: [],
   reportingManagerId: '',
   unitId: '',
   gradeId: '',
@@ -195,7 +200,7 @@ const toFormState = (employee) => ({
   confirmationDate: toDateInput(employee.confirmationDate),
   departmentId: employee.departmentId?._id ?? employee.departmentId ?? '',
   designationId: employee.designationId?._id ?? employee.designationId ?? '',
-  shiftId: employee.shiftId?._id ?? employee.shiftId ?? '',
+  ...toShiftFields(employee),
   reportingManagerId: employee.reportingManagerId?._id ?? employee.reportingManagerId ?? '',
   // Populated refs arrive as objects on a detail fetch and as ids elsewhere.
   unitId: employee.unitId?._id ?? employee.unitId ?? '',
@@ -539,6 +544,12 @@ const EmployeeFormPage = () => {
   const handleSubmit = async (event) => {
     event.preventDefault();
 
+    // The field itself says what is missing; make sure it is on screen.
+    if (needsPrimaryShift(form)) {
+      setTab(EMPLOYMENT_TAB);
+      return;
+    }
+
     const payload = clean({
       ...form,
       // The form edits "HH:MM"; the API stores minutes.
@@ -830,7 +841,16 @@ const EmployeeFormPage = () => {
 
               <Grid size={half}>{selectField('Department', 'departmentId', masters.departments)}</Grid>
               <Grid size={half}>{selectField('Designation', 'designationId', masters.designations)}</Grid>
-              <Grid size={half}>{selectField('Shift', 'shiftId', masters.shifts)}</Grid>
+              <Grid size={half}>
+                <AssignedShiftsField
+                  shiftId={form.shiftId}
+                  shiftIds={form.shiftIds}
+                  options={masters.shifts}
+                  assigned={assignedShifts(current)}
+                  errors={fieldErrors}
+                  onChange={(shifts) => setForm((previous) => ({ ...previous, ...shifts }))}
+                />
+              </Grid>
 
               <Grid size={half}>
                 {selectField(
