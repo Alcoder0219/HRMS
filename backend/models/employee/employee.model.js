@@ -349,7 +349,14 @@ const employeeSchema = new Schema(
 
     departmentId: { type: Schema.Types.ObjectId, ref: 'Department', default: null, index: true },
     designationId: { type: Schema.Types.ObjectId, ref: 'Designation', default: null, index: true },
+    /** The PRIMARY shift: the one attendance, overtime and reports are worked out on. */
     shiftId: { type: Schema.Types.ObjectId, ref: 'Shift', default: null },
+    /**
+     * Every shift assigned, the primary included. Empty on records saved before
+     * several could be assigned, where `shiftId` alone is the assignment -- see
+     * services/employee/shiftAssignment.service.js.
+     */
+    shiftIds: [{ type: Schema.Types.ObjectId, ref: 'Shift' }],
     reportingManagerId: { type: Schema.Types.ObjectId, ref: 'Employee', default: null, index: true },
 
     /** Site the employee belongs to. Drives statutory registration and location. */

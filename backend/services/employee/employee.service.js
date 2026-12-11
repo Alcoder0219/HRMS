@@ -20,6 +20,7 @@ import auditLogRepository from '../../repositories/audit/auditLog.repository.js'
 import { deriveSalaryTotals, deriveOvertimeRate } from '../../models/employee/employee.model.js';
 // The Employee Master is the source of truth; payroll reads a projection of it.
 import { syncSalaryStructure } from './salaryStructureSync.service.js';
+import { resolveShiftAssignment } from './shiftAssignment.service.js';
 // Portal access is a login account, managed from this form but owned elsewhere.
 import { applyPortalAccess, revokePortalAccess, PORTAL_FIELDS } from './portalAccess.service.js';
 import User from '../../models/auth/user.model.js';
@@ -416,6 +417,8 @@ export const createEmployee = async (payload, req) => {
    */
   payload.unitId = resolveWritableUnit(req, payload.unitId);
 
+  Object.assign(payload, await resolveShiftAssignment(payload, { tenantId }));
+
   if (payload.reportingManagerId) {
     const manager = await employeeRepository.findById(payload.reportingManagerId, { populate: false });
     if (!manager) throw ApiError.badRequest('The selected reporting manager does not exist');
@@ -587,6 +590,12 @@ export const updateEmployee = async (id, payload, req) => {
 
   await assertUniqueIdentifiers(req.user.tenantId ?? null, update, id);
   assertDatesAreCoherent(update, existing.toObject());
+
+  // Both fields together or neither: the primary is always one of the list.
+  const shifts = await resolveShiftAssignment(update, { existing, tenantId: existing.tenantId ?? null });
+  delete update.shiftId;
+  delete update.shiftIds;
+  Object.assign(update, shifts);
 
   /**
    * Moving an employee to another unit -- or out of any unit -- is for a caller
