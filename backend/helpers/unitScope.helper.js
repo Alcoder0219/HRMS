@@ -4,7 +4,7 @@ import ApiError from '../utils/ApiError.js';
 import logger from '../config/logger.js';
 import Employee from '../models/employee/employee.model.js';
 import User from '../models/auth/user.model.js';
-import { ERROR_CODES, MULTI_UNIT_ROLES, SCOPES, UNIT_UNRESTRICTED_ROLES } from '../utils/constants.js';
+import { ERROR_CODES, SCOPES, UNIT_UNRESTRICTED_ROLES } from '../utils/constants.js';
 import { getRoleCache } from '../services/auth/roleCache.service.js';
 import { buildScopeFilter, isCrossTenant, scopeFor } from './permission.helper.js';
 
@@ -12,8 +12,9 @@ import { buildScopeFilter, isCrossTenant, scopeFor } from './permission.helper.j
  * Unit data isolation.
  *
  * Every account is either unrestricted (Super Admin, Company Admin) or confined
- * to its unit(s). The units come from the account itself (`User.unitIds`) or,
- * when that is empty, from the employee record the account is linked to. With
+ * to its unit(s). Those are the linked employee's CURRENT unit (the default,
+ * never stored on the account, so it follows the employee on a transfer) plus
+ * any additional units granted on the account itself (`User.unitIds`). With
  * neither, the account sees no unit data at all -- it is never given a default.
  *
  * The decision is made ONCE, in `authenticate`, from the database -- never from
@@ -38,27 +39,36 @@ const toObjectId = (value) => (mongoose.Types.ObjectId.isValid(String(value)) ? 
 export const isUnitUnrestrictedRole = (role) =>
   UNIT_UNRESTRICTED_ROLES.includes(role) || Boolean(getRoleCache()[role]?.isCrossTenant);
 
-export const canHoldManyUnits = (role) => MULTI_UNIT_ROLES.includes(role);
+/**
+ * The unit a linked employee currently belongs to -- an account's default unit.
+ * Null when there is no link, the employee is deleted, or has no unit yet.
+ */
+export const employeeDefaultUnitId = async (employeeId) => {
+  if (!employeeId) return null;
+  const employee = await Employee.findOne({ _id: toId(employeeId), deletedAt: null }).select('unitId').lean();
+  return toId(employee?.unitId);
+};
 
 /**
  * Works out an account's unit reach from the database. Called by
- * `authenticate` on every request, so a unit change takes effect immediately.
+ * `authenticate` on every request, so a unit change -- an additional unit
+ * granted or removed, or the linked employee transferred -- takes effect on
+ * the very next request.
+ *
+ * Reach = the linked employee's current unit + the additional units on the
+ * account, each unit once.
  */
 export const resolveUnitAccess = async (user) => {
   if (isUnitUnrestrictedRole(user.role)) {
-    return { all: true, unitIds: [], employeeIds: [], source: 'ROLE' };
+    return { all: true, unitIds: [], employeeIds: [], source: 'ROLE', defaultUnitId: null };
   }
 
-  let unitIds = (user.unitIds ?? []).map(toId).filter(Boolean);
-  let source = unitIds.length ? 'ACCOUNT' : null;
+  const additional = (user.unitIds ?? []).map(toId).filter(Boolean);
+  const defaultUnitId = await employeeDefaultUnitId(user.employeeId);
+  const unitIds = [...new Set([defaultUnitId, ...additional].filter(Boolean))];
 
-  if (!unitIds.length && user.employeeId) {
-    const employee = await Employee.findOne({ _id: user.employeeId, deletedAt: null }).select('unitId').lean();
-    if (employee?.unitId) {
-      unitIds = [toId(employee.unitId)];
-      source = 'EMPLOYEE';
-    }
-  }
+  const extra = additional.some((unitId) => unitId !== defaultUnitId);
+  const source = defaultUnitId ? (extra ? 'EMPLOYEE_AND_ACCOUNT' : 'EMPLOYEE') : extra ? 'ACCOUNT' : null;
 
   // A self-service role never reaches anyone else's records, so it has no use
   // for the unit's employee list; skipping it saves a query per request.
@@ -73,7 +83,7 @@ export const resolveUnitAccess = async (user) => {
         ).map((employee) => employee._id)
       : [];
 
-  return { all: false, unitIds, employeeIds, source };
+  return { all: false, unitIds, employeeIds, source, defaultUnitId };
 };
 
 /**
@@ -165,18 +175,15 @@ export const visibleEmployeeIds = async (req, resource) => {
 };
 
 /**
- * Login accounts a unit-restricted caller may see: those assigned one of their
- * units, and those with no unit of their own whose linked employee is in one
- * of their units. `{}` when the caller sees every unit.
+ * Login accounts a unit-restricted caller may see: those granted one of their
+ * units, and those whose linked employee (their default unit) is in one of
+ * their units. `{}` when the caller sees every unit.
  */
 export const accountUnitFilter = (req) => {
   if (!isUnitRestricted(req)) return {};
   const { unitIds, employeeIds } = unitAccessOf(req);
   return {
-    $or: [
-      { unitIds: { $in: unitIds.map(toObjectId) } },
-      { 'unitIds.0': { $exists: false }, employeeId: { $in: employeeIds } },
-    ],
+    $or: [{ unitIds: { $in: unitIds.map(toObjectId) } }, { employeeId: { $in: employeeIds } }],
   };
 };
 
@@ -278,7 +285,7 @@ export const resolveWritableUnit = (req, requested, { required = true } = {}) =>
 
 export default {
   isUnitUnrestrictedRole,
-  canHoldManyUnits,
+  employeeDefaultUnitId,
   resolveUnitAccess,
   unitAccessOf,
   isUnitRestricted,

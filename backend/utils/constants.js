@@ -68,12 +68,6 @@ export const CROSS_TENANT_ROLES = [ROLES.SUPER_ADMIN];
 export const UNIT_UNRESTRICTED_ROLES = [ROLES.SUPER_ADMIN, ROLES.COMPANY_ADMIN];
 
 /**
- * Roles that may be assigned more than one unit. Everyone else restricted
- * holds exactly one.
- */
-export const MULTI_UNIT_ROLES = [ROLES.HOD];
-
-/**
  * Roles whose reach is their whole assigned unit(s), whatever scope the role
  * row stores. A head of department was department-scoped before units were
  * enforced; with units, the unit is the boundary that matters for them.

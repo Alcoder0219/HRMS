@@ -22,9 +22,10 @@ import StatusChip from '@components/common/StatusChip.jsx';
 import EmployeePicker from '@components/common/EmployeePicker.jsx';
 import adminService from '@services/modules/admin.service.js';
 import organizationService from '@services/modules/organization.service.js';
-import { MULTI_UNIT_ROLES, UNIT_UNRESTRICTED_ROLES } from '@utils/unitAccess.js';
+import { UNIT_UNRESTRICTED_ROLES, additionalUnitIds, employeeUnitOf, unitAccessRows } from '@utils/unitAccess.js';
 import { formatDateTime, humanize } from '@utils/format.js';
-import { employeeIdentifiers } from '@utils/dataGrid.js';
+import { employeeIdentifiers, getRowId } from '@utils/dataGrid.js';
+import UnitAccessPermissions from './UnitAccessPermissions.jsx';
 
 export const ACCOUNT_STATUSES = ['PENDING', 'ACTIVE', 'SUSPENDED', 'LOCKED', 'DEACTIVATED'];
 
@@ -68,7 +69,8 @@ export const UserFormDialog = ({ open, user = null, myRole, roles = [], onClose,
             lastName: user.lastName ?? '',
             phone: user.phone ?? '',
             role: user.role ?? 'EMPLOYEE',
-            employeeId: user.employee?._id ?? user.employeeId ?? '',
+            // The picker works with the employee record itself; only its id is sent.
+            employee: user.employee && typeof user.employee === 'object' ? user.employee : null,
             unitIds: (user.unitIds ?? []).map(String),
             mustChangePassword: user.mustChangePassword ?? false,
           }
@@ -79,25 +81,41 @@ export const UserFormDialog = ({ open, user = null, myRole, roles = [], onClose,
             lastName: '',
             phone: '',
             role: 'EMPLOYEE',
-            employeeId: '',
+            employee: null,
             unitIds: [],
             mustChangePassword: true,
           },
     );
   }, [open, editing, user]);
 
-  // The units this administrator may assign -- the server lists only their own.
+  // The units this administrator may assign -- the server lists only active
+  // units within their own reach, fetched from the Organization module.
   const [units, setUnits] = useState([]);
+  const [unitsLoading, setUnitsLoading] = useState(false);
   useEffect(() => {
     if (!open) return;
+    setUnitsLoading(true);
     organizationService
       .units()
       .then((response) => setUnits(response.data ?? []))
-      .catch(() => setUnits([]));
+      .catch(() => setUnits([]))
+      .finally(() => setUnitsLoading(false));
   }, [open]);
 
   const seesEveryUnit = UNIT_UNRESTRICTED_ROLES.includes(form.role);
-  const manyUnits = MULTI_UNIT_ROLES.includes(form.role);
+
+  // The linked employee's current unit: always included, never stored.
+  const defaultUnit = employeeUnitOf(form.employee, editing ? user?.defaultUnit : null);
+  const unitRows = unitAccessRows({ units, defaultUnit, selected: form.unitIds ?? [], held: editing ? (user?.units ?? []) : [] });
+
+  const toggleUnit = (unitId) =>
+    setForm((previous) => {
+      const current = (previous.unitIds ?? []).map(String);
+      return {
+        ...previous,
+        unitIds: current.includes(unitId) ? current.filter((id) => id !== unitId) : [...current, unitId],
+      };
+    });
 
   const set = (field) => (event) =>
     setForm((previous) => ({
@@ -112,11 +130,12 @@ export const UserFormDialog = ({ open, user = null, myRole, roles = [], onClose,
     setError(null);
 
     try {
-      const payload = { ...form };
-      if (!payload.employeeId) payload.employeeId = null;
+      const { employee, ...payload } = form;
+      payload.employeeId = getRowId(employee) ?? null;
       if (payload.phone === '') delete payload.phone;
-      // A role that sees every unit keeps no unit list; one unit unless HOD.
-      payload.unitIds = seesEveryUnit ? [] : (payload.unitIds ?? []).slice(0, manyUnits ? undefined : 1);
+      // A role that sees every unit keeps no unit list. Otherwise only the
+      // additional units are saved -- the employee's own unit is implied.
+      payload.unitIds = seesEveryUnit ? [] : additionalUnitIds(payload.unitIds ?? [], defaultUnit);
 
       if (editing) {
         await adminService.updateUser(user._id, payload);
@@ -207,8 +226,8 @@ export const UserFormDialog = ({ open, user = null, myRole, roles = [], onClose,
         <Grid size={12}>
           <EmployeePicker
             label="Linked employee (optional)"
-            value={form.employeeId ?? ''}
-            onChange={(value) => setForm((previous) => ({ ...previous, employeeId: value }))}
+            value={form.employee ?? null}
+            onChange={(value) => setForm((previous) => ({ ...previous, employee: value ?? null }))}
           />
           <Typography variant="caption" color="text.secondary">
             Linking lets this account see its own attendance, payslips and leave. Accounts for people who are not on
@@ -216,36 +235,16 @@ export const UserFormDialog = ({ open, user = null, myRole, roles = [], onClose,
           </Typography>
         </Grid>
 
-        {!seesEveryUnit && (
-          <Grid size={12}>
-            <TextField
-              fullWidth
-              select
-              size="small"
-              label={manyUnits ? 'Units' : 'Unit'}
-              value={manyUnits ? (form.unitIds ?? []) : (form.unitIds?.[0] ?? '')}
-              onChange={(event) => {
-                const { value } = event.target;
-                setForm((previous) => ({
-                  ...previous,
-                  unitIds: manyUnits ? (typeof value === 'string' ? value.split(',') : value) : value ? [value] : [],
-                }));
-              }}
-              slotProps={{ select: { multiple: manyUnits } }}
-            >
-              {!manyUnits && <MenuItem value="">From the linked employee</MenuItem>}
-              {units.map((unit) => (
-                <MenuItem key={unit._id} value={String(unit._id)}>
-                  {unit.name}
-                </MenuItem>
-              ))}
-            </TextField>
-            <Typography variant="caption" color="text.secondary">
-              The account sees data from {manyUnits ? 'these units' : 'this unit'} only. Left empty, it uses the linked
-              employee&apos;s unit; with neither, it sees no unit data.
-            </Typography>
-          </Grid>
-        )}
+        <Grid size={12}>
+          <UnitAccessPermissions
+            rows={unitRows}
+            onToggle={toggleUnit}
+            seesEveryUnit={seesEveryUnit}
+            roleLabel={roles.find((role) => role.code === form.role)?.label ?? humanize(form.role ?? '')}
+            hasEmployee={Boolean(form.employee)}
+            loading={unitsLoading}
+          />
+        </Grid>
 
         <Grid size={12}>
           <FormControlLabel
@@ -341,6 +340,35 @@ export const ResetPasswordDialog = ({ open, user, onClose, onDone }) => {
 /*                                   Detail                                   */
 /* -------------------------------------------------------------------------- */
 
+/** The account's units: the default employee unit and each additional unit, told apart. */
+const UnitAccessSummary = ({ user }) => {
+  if (UNIT_UNRESTRICTED_ROLES.includes(user.role)) {
+    return <Typography variant="body2">All units — a {humanize(user.role)} account has access to every unit.</Typography>;
+  }
+
+  const defaultId = user.defaultUnit ? String(user.defaultUnit._id) : null;
+  const additional = (user.units ?? []).filter((unit) => String(unit._id) !== defaultId);
+
+  if (!user.defaultUnit && !additional.length) {
+    return (
+      <Typography variant="body2" color="text.secondary">
+        None — this account sees no unit data.
+      </Typography>
+    );
+  }
+
+  const name = (unit) => `${unit.name}${unit.isActive === false ? ' (inactive)' : ''}`;
+
+  return (
+    <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+      {user.defaultUnit && <Chip size="small" color="primary" label={`${name(user.defaultUnit)} · Default employee unit`} />}
+      {additional.map((unit) => (
+        <Chip key={unit._id} size="small" variant="outlined" label={`${name(unit)} · Additional`} />
+      ))}
+    </Box>
+  );
+};
+
 export const UserDetailDialog = ({ open, userId, onClose }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -360,16 +388,6 @@ export const UserDetailDialog = ({ open, userId, onClose }) => {
     ['Email', user?.email],
     ['Role', humanize(user?.role ?? '')],
     ['Linked employee', user?.employee ? `${employeeIdentifiers(user.employee)} — ${user.employee.firstName} ${user.employee.lastName}` : 'Not linked'],
-    [
-      'Units',
-      UNIT_UNRESTRICTED_ROLES.includes(user?.role)
-        ? 'All units'
-        : user?.units?.length
-          ? user.units.map((unit) => unit.name).join(', ')
-          : user?.employee
-            ? "The linked employee's unit"
-            : 'None — sees no unit data',
-    ],
     ['Department', user?.department?.name ?? '—'],
     ['Email verified', user?.isEmailVerified ? 'Yes' : 'No'],
     ['Must change password', user?.mustChangePassword ? 'Yes' : 'No'],
@@ -404,6 +422,13 @@ export const UserDetailDialog = ({ open, userId, onClose }) => {
                 </Grid>
               ))}
             </Grid>
+
+            <Divider sx={{ my: 2 }} />
+
+            <Typography variant="subtitle2" sx={{ mb: 1 }}>
+              Unit Access Permissions
+            </Typography>
+            <UnitAccessSummary user={user} />
 
             <Divider sx={{ my: 2 }} />
 
