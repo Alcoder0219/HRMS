@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
@@ -74,6 +74,8 @@ const EmployeeListPage = () => {
   const [purgeAttachments, setPurgeAttachments] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  // Guards a quick double click, which can land before the button disables.
+  const exportRunning = useRef(false);
   const [notice, setNotice] = useState(null);
 
   const canCreate = can(RESOURCES.EMPLOYEE, ACTIONS.CREATE);
@@ -93,13 +95,27 @@ const EmployeeListPage = () => {
   const handleFilters = useCallback((patch) => dispatch(setFilters(patch)), [dispatch]);
 
   const handleExport = async () => {
+    if (exportRunning.current) return;
+    exportRunning.current = true;
     setExporting(true);
+    setNotice(null);
     try {
       const blob = await employeeService.exportExcel(filters);
       downloadBlob(blob, `employees-${new Date().toISOString().slice(0, 10)}.xlsx`);
+      // Only once the file is in hand.
+      setNotice({ severity: 'success', message: 'Employee export downloaded.' });
     } catch (rejection) {
-      setNotice({ severity: 'error', message: rejection?.message ?? 'Export failed' });
+      // A failed download arrives as a blob, so the server's own message is not
+      // readable here; say what happened instead of "Request failed".
+      const message =
+        rejection?.status === 0
+          ? `The export could not be completed: ${rejection.message ?? 'no response from the server'}. Please try again.`
+          : rejection?.status === 403
+            ? 'You do not have permission to export employees.'
+            : 'The export could not be generated. Please try again.';
+      setNotice({ severity: 'error', message });
     } finally {
+      exportRunning.current = false;
       setExporting(false);
     }
   };

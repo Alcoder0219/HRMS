@@ -167,7 +167,7 @@ export const exportEmployees = async (query, req) => {
   });
 
   const rows = [];
-  const cursor = employeeRepository.stream(filter, sort);
+  const cursor = employeeRepository.streamForExport(filter, sort);
   // Streamed rather than loaded at once: an export of 50k employees would
   // otherwise sit in memory in full before a byte reaches the client.
   for await (const employee of cursor) rows.push(toRow(employee));
