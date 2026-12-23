@@ -11,7 +11,7 @@ import { AUDIT_ACTIONS, ROLES, ACCOUNT_STATUS } from '../../utils/constants.js';
 import { getRoleCache } from '../auth/roleCache.service.js';
 import {
   accountUnitFilter,
-  canHoldManyUnits,
+  employeeDefaultUnitId,
   employeeIdAllowed,
   isUnitRestricted,
   isUnitUnrestrictedRole,
@@ -72,10 +72,11 @@ const idOf = (value) => (value ? String(value._id ?? value) : null);
 /** The accounts a unit-restricted administrator may see (shared rule). */
 const userUnitFilter = accountUnitFilter;
 
+/** Same rule as `accountUnitFilter`: an additional unit, or the linked employee, in the caller's units. */
 const userInReach = (req, user) => {
   if (!isUnitRestricted(req)) return true;
   const own = (user.unitIds ?? []).map(idOf);
-  if (own.length) return own.some((unitId) => unitAccessOf(req).unitIds.includes(unitId));
+  if (own.some((unitId) => unitAccessOf(req).unitIds.includes(unitId))) return true;
   return Boolean(user.employeeId) && unitAccessOf(req).employeeIds.some((id) => idOf(id) === idOf(user.employeeId));
 };
 
@@ -87,10 +88,16 @@ const assertUserInReach = (req, user) => {
 };
 
 /**
- * The unit list to store on an account being created or edited.
+ * The ADDITIONAL unit list to store on an account being created or edited.
  *
- * - Every unit must exist.
- * - Only a role that may hold several units (HOD) gets more than one.
+ * The linked employee's own unit is the account's default and is never stored
+ * here: it is read from the employee on every request, so it follows them on a
+ * transfer. Storing it too would leave the old unit behind after a move.
+ *
+ * - Each unit is stored once.
+ * - Every unit must exist; a unit newly granted must also be active. One the
+ *   account already holds may stay while inactive, so an unrelated edit does
+ *   not fail -- and one deleted since is dropped.
  * - A unit-restricted administrator may assign only their own units, and may
  *   not re-scope an account that already reaches beyond them.
  * - An account a restricted administrator creates with neither a unit nor an
@@ -98,15 +105,25 @@ const assertUserInReach = (req, user) => {
  *   unit at all (and invisible to the person who made it).
  */
 const resolveAccountUnits = async (req, { role, unitIds, employeeId, current = [] }) => {
-  let units = (unitIds === undefined ? current : unitIds).map(idOf).filter(Boolean);
+  const held = new Set(current.map(idOf).filter(Boolean));
+  let units = [...new Set((unitIds === undefined ? [...held] : unitIds).map(idOf).filter(Boolean))];
+
+  // A role that sees every unit keeps no list -- it would only mislead later.
+  if (isUnitUnrestrictedRole(role)) return [];
+
+  const defaultUnit = await employeeDefaultUnitId(employeeId);
+  if (defaultUnit) units = units.filter((unitId) => unitId !== defaultUnit);
 
   if (units.length) {
-    const found = await Unit.countDocuments({ _id: { $in: units.map(toObjectId) }, tenantId: tenantOf(req) });
-    if (found !== units.length) throw ApiError.badRequest('One or more of the selected units do not exist');
-  }
-
-  if (units.length > 1 && !canHoldManyUnits(role) && !isUnitUnrestrictedRole(role)) {
-    throw ApiError.badRequest(`A ${role} account can be assigned only one unit`);
+    const found = await Unit.find({ _id: { $in: units.map(toObjectId) }, tenantId: tenantOf(req) }).select('_id isActive').lean();
+    const byId = new Map(found.map((unit) => [idOf(unit._id), unit]));
+    if (units.some((unitId) => !byId.has(unitId) && !held.has(unitId))) {
+      throw ApiError.badRequest('One or more of the selected units do not exist');
+    }
+    if (units.some((unitId) => byId.get(unitId)?.isActive === false && !held.has(unitId))) {
+      throw ApiError.badRequest('An inactive unit cannot be granted');
+    }
+    units = units.filter((unitId) => byId.has(unitId));
   }
 
   if (isUnitRestricted(req)) {
@@ -128,10 +145,37 @@ const resolveAccountUnits = async (req, { role, unitIds, employeeId, current = [
 const unitSummary = (user) =>
   (user.unitIds ?? [])
     .filter((unit) => unit && typeof unit === 'object' && unit.name !== undefined)
-    .map((unit) => ({ _id: unit._id, name: unit.name, code: unit.code }));
+    .map((unit) => ({ _id: unit._id, name: unit.name, code: unit.code, isActive: unit.isActive !== false }));
+
+const UNIT_POPULATE = { path: 'unitIds', select: 'name code isActive' };
+
+/**
+ * The default unit of each account -- its linked employee's current unit --
+ * looked up in one query for the whole page. Shown beside the additional units
+ * so the two are never confused. Null for an unlinked account, a deleted
+ * employee, or one with no unit yet. Expects `employeeId` populated.
+ */
+const withDefaultUnits = async (users) => {
+  const unitOf = (user) => {
+    const employee = user.employeeId;
+    if (!employee || typeof employee !== 'object' || employee.deletedAt) return null;
+    return idOf(employee.unitId);
+  };
+  const ids = [...new Set(users.map(unitOf).filter(Boolean))];
+  const units = ids.length ? await Unit.find({ _id: { $in: ids.map(toObjectId) } }).select('name code isActive').lean() : [];
+  const byId = new Map(units.map((unit) => [idOf(unit._id), { _id: unit._id, name: unit.name, code: unit.code, isActive: unit.isActive !== false }]));
+  return users.map((user) => ({ user, defaultUnit: byId.get(unitOf(user)) ?? null }));
+};
+
+/** The same for one account whose `employeeId` is a plain id. */
+const defaultUnitOf = async (employeeId) => {
+  const unitId = await employeeDefaultUnitId(employeeId);
+  const unit = unitId ? await Unit.findById(unitId).select('name code isActive').lean() : null;
+  return unit ? { _id: unit._id, name: unit.name, code: unit.code, isActive: unit.isActive !== false } : null;
+};
 
 /** The shape every screen gets. Never carries the password or its history. */
-const present = (user) => ({
+const present = (user, defaultUnit = null) => ({
   _id: user._id,
   email: user.email,
   firstName: user.firstName,
@@ -142,8 +186,11 @@ const present = (user) => ({
   status: user.status,
   employeeId: user.employeeId ?? null,
   departmentId: user.departmentId ?? null,
+  // The ADDITIONAL units granted on the account. The linked employee's own
+  // unit -- always included in its reach -- is `defaultUnit`.
   unitIds: (user.unitIds ?? []).map(idOf),
   units: unitSummary(user),
+  defaultUnit,
   isEmailVerified: user.isEmailVerified,
   mustChangePassword: user.mustChangePassword,
   failedLoginAttempts: user.failedLoginAttempts ?? 0,
@@ -180,10 +227,7 @@ export const listUsers = async (query, req) => {
   if (query.unitId) {
     const inUnit = await Employee.find({ tenantId: tenantOf(req), unitId: toObjectId(query.unitId) }).select('_id').lean();
     conditions.push({
-      $or: [
-        { unitIds: toObjectId(query.unitId) },
-        { 'unitIds.0': { $exists: false }, employeeId: { $in: inUnit.map((employee) => employee._id) } },
-      ],
+      $or: [{ unitIds: toObjectId(query.unitId) }, { employeeId: { $in: inUnit.map((employee) => employee._id) } }],
     });
   }
   if (conditions.length) filter.$and = conditions;
@@ -195,16 +239,16 @@ export const listUsers = async (query, req) => {
       .sort(sort)
       .skip(skip)
       .limit(limit)
-      .populate({ path: 'employeeId', select: 'employeeCode employeeId firstName lastName unitId' })
+      .populate({ path: 'employeeId', select: 'employeeCode employeeId firstName lastName unitId deletedAt' })
       .populate({ path: 'departmentId', select: 'name' })
-      .populate({ path: 'unitIds', select: 'name code' })
+      .populate(UNIT_POPULATE)
       .lean(),
     User.countDocuments(filter),
   ]);
 
   return {
-    items: items.map((user) => ({
-      ...present(user),
+    items: (await withDefaultUnits(items)).map(({ user, defaultUnit }) => ({
+      ...present(user, defaultUnit),
       employee: user.employeeId ?? null,
       department: user.departmentId ?? null,
     })),
@@ -216,13 +260,14 @@ export const listUsers = async (query, req) => {
 
 export const getUser = async (id, req) => {
   const user = await User.findOne({ _id: id, tenantId: tenantOf(req) })
-    .populate({ path: 'employeeId', select: 'employeeCode employeeId firstName lastName designationId unitId' })
+    .populate({ path: 'employeeId', select: 'employeeCode employeeId firstName lastName designationId unitId deletedAt' })
     .populate({ path: 'departmentId', select: 'name' })
-    .populate({ path: 'unitIds', select: 'name code' })
+    .populate(UNIT_POPULATE)
     .lean();
 
   if (!user) throw ApiError.notFound('No such user');
   assertUserInReach(req, user);
+  const [{ defaultUnit }] = await withDefaultUnits([user]);
 
   // The last few sign-ins, because "when did this account last work" is the
   // first question asked about any user being looked at.
@@ -232,7 +277,7 @@ export const getUser = async (id, req) => {
   ]);
 
   return {
-    ...present(user),
+    ...present(user, defaultUnit),
     employee: user.employeeId ?? null,
     department: user.departmentId ?? null,
     activeSessions,
@@ -312,7 +357,7 @@ export const createUser = async (payload, req) => {
     ],
   });
 
-  return present(user.toObject());
+  return present(user.toObject(), await defaultUnitOf(user.employeeId));
 };
 
 export const updateUser = async (id, payload, req) => {
@@ -341,9 +386,10 @@ export const updateUser = async (id, payload, req) => {
 
   const before = user.toObject({ depopulate: true });
 
-  // Re-checked whenever the role or the unit list moves: a role change from
-  // HOD to HR must not keep two units, and a restricted administrator may not
-  // re-scope the account outside their own units.
+  // Re-checked whenever the role, the linked employee or the unit list moves:
+  // a role that sees every unit keeps no list, a newly linked employee's own
+  // unit is not kept as an additional one, and a restricted administrator may
+  // not re-scope the account outside their own units.
   if (payload.unitIds !== undefined || payload.role !== undefined || payload.employeeId !== undefined) {
     const units = await resolveAccountUnits(req, {
       role: payload.role ?? user.role,
@@ -351,7 +397,8 @@ export const updateUser = async (id, payload, req) => {
       employeeId: payload.employeeId !== undefined ? payload.employeeId : user.employeeId,
       current: user.unitIds ?? [],
     });
-    if (payload.unitIds !== undefined || units.length !== (user.unitIds ?? []).length) {
+    const stored = (user.unitIds ?? []).map(idOf);
+    if (units.length !== stored.length || units.some((unitId, index) => unitId !== stored[index])) {
       user.unitIds = units.map(toObjectId);
     }
   }
@@ -374,7 +421,7 @@ export const updateUser = async (id, payload, req) => {
     });
   }
 
-  return present(user.toObject());
+  return present(user.toObject(), await defaultUnitOf(user.employeeId));
 };
 
 /**

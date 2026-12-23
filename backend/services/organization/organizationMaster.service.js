@@ -6,6 +6,7 @@ import Designation from '../../models/organization/designation.model.js';
 import Grade from '../../models/organization/grade.model.js';
 import Shift from '../../models/organization/shift.model.js';
 import Employee from '../../models/employee/employee.model.js';
+import User from '../../models/auth/user.model.js';
 
 import ApiError from '../../utils/ApiError.js';
 import { AUDIT_ACTIONS } from '../../utils/constants.js';
@@ -100,7 +101,11 @@ export const MASTERS = {
       wcfEmployerCode: upper,
       isActive: boolean,
     },
-    references: [{ Model: Employee, field: 'unitId', label: 'employee' }],
+    references: [
+      { Model: Employee, field: 'unitId', label: 'employee' },
+      // A unit granted to a login account as an additional unit.
+      { Model: User, field: 'unitIds', label: 'user account' },
+    ],
     columns: [
       { header: 'Name', key: 'name', width: 28 },
       { header: 'Code', key: 'code', width: 14 },

@@ -7,8 +7,8 @@
  * Lists, for administrative correction:
  *   - unit-restricted accounts that will see NO unit data (no unit, no linked
  *     employee with a unit) -- they lose access to every unit screen
- *   - accounts whose own unit list disagrees with their linked employee's unit
- *   - accounts holding several units in a role that may hold only one
+ *   - accounts that store their linked employee's unit as an additional unit
+ *     (it would outlive a transfer)
  *   - employees with no unit, or a unit that does not exist or is inactive
  *   - employees linked from more than one account, or whose `userId` points at
  *     a different account than the one linking to them
@@ -20,7 +20,7 @@ import mongoose from 'mongoose';
 import { pathToFileURL } from 'node:url';
 
 import '../models/index.js';
-import { MULTI_UNIT_ROLES, UNIT_UNRESTRICTED_ROLES } from '../utils/constants.js';
+import { UNIT_UNRESTRICTED_ROLES } from '../utils/constants.js';
 
 const id = (value) => (value ? String(value._id ?? value) : null);
 const mask = (email = '') => email.replace(/^(.{2}).*(@.*)$/, '$1***$2');
@@ -60,13 +60,14 @@ export const auditUnitAssignments = async () => {
     const own = (user.unitIds ?? []).map(id);
     const unrestricted = UNIT_UNRESTRICTED_ROLES.includes(user.role);
 
-    const effective = unrestricted
-      ? 'ALL UNITS'
-      : own.length
-        ? own.map(unitName).join(', ')
-        : employee?.unitId
-          ? `${unitName(employee.unitId)} (from ${employee.employeeCode})`
-          : 'NONE';
+    // Reach = the linked employee's current unit (default) + the additional units.
+    const defaultUnit = employee?.unitId ? id(employee.unitId) : null;
+    const additional = own.filter((unitId) => unitId !== defaultUnit);
+    const reach = [
+      ...(defaultUnit ? [`${unitName(defaultUnit)} (default, from ${employee.employeeCode})`] : []),
+      ...additional.map(unitName),
+    ];
+    const effective = unrestricted ? 'ALL UNITS' : reach.length ? reach.join(', ') : 'NONE';
 
     report.accounts.push({ account: label, reach: effective });
     if (unrestricted) continue;
@@ -76,11 +77,8 @@ export const auditUnitAssignments = async () => {
         `${label}: ${user.employeeId ? (employee ? `employee ${employee.employeeCode} has no unit` : 'linked employee missing or deleted') : 'no unit and no linked employee'}`,
       );
     }
-    if (own.length && employee?.unitId && !own.includes(id(employee.unitId))) {
-      report.conflicts.push(`${label}: account units ${own.map(unitName).join(', ')} do not include employee ${employee.employeeCode}'s unit ${unitName(employee.unitId)}`);
-    }
-    if (own.length > 1 && !MULTI_UNIT_ROLES.includes(user.role)) {
-      report.conflicts.push(`${label}: holds ${own.length} units but a ${user.role} may hold one`);
+    if (defaultUnit && own.includes(defaultUnit)) {
+      report.conflicts.push(`${label}: the employee's own unit ${unitName(defaultUnit)} is also stored as an additional unit, so it would stay after a transfer`);
     }
     own.filter((unitId) => !unitById.has(unitId)).forEach((unitId) => report.conflicts.push(`${label}: assigned unit ${unitId} does not exist`));
     if (employee?.userId && id(employee.userId) !== id(user._id)) {

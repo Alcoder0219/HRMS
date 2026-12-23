@@ -69,8 +69,8 @@ export const createUserSchema = Joi.object({
   role: Joi.string().trim().max(40).required(),
   employeeId: objectId.allow(null),
   departmentId: objectId.allow(null),
-  // The units whose data the account may see. Empty means "the linked
-  // employee's unit". See User.unitIds.
+  // Additional units the account may see, on top of its linked employee's
+  // own unit. See User.unitIds.
   unitIds: Joi.array().items(objectId).max(20).unique(),
   status: Joi.string().valid(...Object.values(ACCOUNT_STATUS)),
   mustChangePassword: Joi.boolean(),
