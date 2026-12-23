@@ -70,6 +70,25 @@ export const paginate = async ({ filter, sort, skip, limit, populate = true, lea
 export const stream = (filter, sort) =>
   Employee.find(filter).sort(sort).populate(POPULATE).lean().cursor();
 
+/**
+ * The employee export's cursor.
+ *
+ * Only the three references the file prints -- department code, designation
+ * code and reporting manager code -- and resolved a batch at a time. A Mongoose
+ * cursor without a `batchSize` populates each document on its own, so `stream`
+ * above costs one round trip per reference per employee: 600 sequential
+ * queries for 268 people, which ran past the browser's 30-second timeout.
+ */
+const EXPORT_POPULATE = [
+  { path: 'departmentId', select: 'code' },
+  { path: 'designationId', select: 'code' },
+  { path: 'reportingManagerId', select: 'employeeCode' },
+];
+const EXPORT_BATCH_SIZE = 500;
+
+export const streamForExport = (filter, sort) =>
+  Employee.find(filter).sort(sort).populate(EXPORT_POPULATE).lean().cursor({ batchSize: EXPORT_BATCH_SIZE });
+
 export const countBy = (filter) => Employee.countDocuments({ ...filter, ...notDeleted });
 
 /**
@@ -223,6 +242,7 @@ export default {
   findByEmployeeId,
   paginate,
   stream,
+  streamForExport,
   countBy,
   statusSummary,
   create,
