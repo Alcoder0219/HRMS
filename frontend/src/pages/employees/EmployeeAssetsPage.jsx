@@ -30,6 +30,7 @@ import EmployeePicker from '@components/common/EmployeePicker.jsx';
 import ExportMenu from '@components/common/ExportMenu.jsx';
 import useTableState from '@hooks/useTableState.js';
 import usePermissions from '@hooks/usePermissions.js';
+import useAssetCategories from '@hooks/useAssetCategories.js';
 import { RESOURCES, ACTIONS } from '@utils/permissions.js';
 import payrollService from '@services/modules/payroll.service.js';
 import {
@@ -37,7 +38,6 @@ import {
   AssetAssignDialog,
   AssetReturnDialog,
   AssetImportDialog,
-  ASSET_CATEGORIES,
 } from './components/AssetDialogs.jsx';
 import { formatCurrency, formatDate, humanize } from '@utils/format.js';
 import { getRowId, displayName, employeeIdentifiers } from '@utils/dataGrid.js';
@@ -70,6 +70,8 @@ const EmployeeAssetsPage = () => {
 
   const canCreate = can(RESOURCES.PAYROLL, ACTIONS.CREATE);
   const canUpdate = can(RESOURCES.PAYROLL, ACTIONS.UPDATE);
+  // Built-in and added categories, for the filter and the Category column.
+  const { categories, reload: reloadCategories, labelOf } = useAssetCategories();
 
   const table = useTableState({
     initialFilters: { status: '', category: '' },
@@ -138,8 +140,8 @@ const EmployeeAssetsPage = () => {
       key: 'category',
       label: 'Category',
       sortable: true,
-      exportValue: (row) => humanize(row.category),
-      render: (row) => humanize(row.category),
+      exportValue: (row) => labelOf(row.category),
+      render: (row) => labelOf(row.category),
     },
     {
       key: 'holder',
@@ -329,9 +331,9 @@ const EmployeeAssetsPage = () => {
           sx={{ width: 170 }}
         >
           <MenuItem value="">All categories</MenuItem>
-          {ASSET_CATEGORIES.map((category) => (
-            <MenuItem key={category} value={category}>
-              {humanize(category)}
+          {categories.map((category) => (
+            <MenuItem key={category.code} value={category.code}>
+              {category.name}
             </MenuItem>
           ))}
         </TextField>
@@ -383,7 +385,18 @@ const EmployeeAssetsPage = () => {
         onLimitChange={table.setLimit}
       />
 
-      <AssetFormDialog open={dialog?.type === 'create'} onClose={() => setDialog(null)} onSaved={handleSaved} />
+      <AssetFormDialog
+        open={dialog?.type === 'create'}
+        onClose={() => {
+          setDialog(null);
+          // A category may have been added in the dialog; the filter lists it too.
+          reloadCategories();
+        }}
+        onSaved={(...args) => {
+          reloadCategories();
+          handleSaved(...args);
+        }}
+      />
       <AssetImportDialog
         open={dialog?.type === 'import'}
         onClose={() => setDialog(null)}

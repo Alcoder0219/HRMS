@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
+import Button from '@mui/material/Button';
 import Grid from '@mui/material/Grid';
 import MenuItem from '@mui/material/MenuItem';
+import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
+import AddIcon from '@mui/icons-material/Add';
 
 import FormDialog from '@components/common/FormDialog.jsx';
 import ImportDialog from '@components/common/ImportDialog.jsx';
@@ -11,20 +14,11 @@ import CurrencyAdornment from '@components/common/CurrencyAdornment.jsx';
 import payrollService from '@services/modules/payroll.service.js';
 import { humanize } from '@utils/format.js';
 import { getRowId, displayName } from '@utils/dataGrid.js';
+import { cleanCategoryName, findDuplicateCategory } from '@utils/assetCategories.js';
+import useAssetCategories from '@hooks/useAssetCategories.js';
+import { useToast } from '@contexts/ToastContext.jsx';
 
-/** Mirrors ASSET_CATEGORY / ASSET_CONDITION in backend/utils/constants.js. */
-export const ASSET_CATEGORIES = [
-  'LAPTOP',
-  'DESKTOP',
-  'MOBILE',
-  'SIM',
-  'ACCESS_CARD',
-  'VEHICLE',
-  'FURNITURE',
-  'TOOL',
-  'OTHER',
-];
-
+/** Mirrors ASSET_CONDITION in backend/utils/constants.js. */
 export const ASSET_CONDITIONS = ['NEW', 'GOOD', 'FAIR', 'DAMAGED', 'UNUSABLE'];
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -43,6 +37,76 @@ const EMPTY_ASSET = {
   notes: '',
 };
 
+const CATEGORY_NAME_MAX = 40;
+
+/**
+ * Adds an asset category, saved on the server for everyone. The same rule the
+ * server applies -- case, spacing and punctuation do not count -- flags a
+ * duplicate before it is sent; the server still has the last word.
+ */
+export const AddAssetCategoryDialog = ({ open, categories = [], onClose, onSaved }) => {
+  const [name, setName] = useState('');
+  const [error, setError] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setName('');
+      setError(null);
+    }
+  }, [open]);
+
+  const clean = cleanCategoryName(name);
+  const duplicate = clean ? findDuplicateCategory(categories, clean) : null;
+  const tooLong = clean.length > CATEGORY_NAME_MAX;
+  const fieldError = duplicate
+    ? `"${duplicate.name}" already exists`
+    : tooLong
+      ? `At most ${CATEGORY_NAME_MAX} characters`
+      : null;
+
+  const handleSubmit = async () => {
+    if (!clean || fieldError) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const response = await payrollService.createAssetCategory({ name: clean });
+      onSaved(response.data);
+    } catch (rejection) {
+      setError(rejection?.message ?? 'The category could not be saved');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <FormDialog
+      open={open}
+      title="Add category"
+      error={error}
+      submitting={submitting}
+      submitLabel="Save"
+      disabled={!clean || Boolean(fieldError)}
+      onSubmit={handleSubmit}
+      onClose={onClose}
+      maxWidth="xs"
+    >
+      <TextField
+        label="Category Name"
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        fullWidth
+        required
+        autoFocus
+        error={Boolean(fieldError)}
+        helperText={fieldError ?? 'For example Printer, Monitor or Router'}
+        slotProps={{ htmlInput: { maxLength: CATEGORY_NAME_MAX + 10 } }}
+        sx={{ mt: 0.5 }}
+      />
+    </FormDialog>
+  );
+};
+
 /**
  * Add an item to the asset register.
  *
@@ -57,6 +121,17 @@ export const AssetFormDialog = ({ open, onClose, onSaved }) => {
   const [employee, setEmployee] = useState(null);
   // Required fields the user has left, so their message shows only once visited.
   const [touched, setTouched] = useState({});
+  // Categories from the server: the built-in ones plus any added.
+  const { categories, reload: reloadCategories } = useAssetCategories({ enabled: open });
+  const [addingCategory, setAddingCategory] = useState(false);
+  const toast = useToast();
+
+  const handleCategoryAdded = async (category) => {
+    setAddingCategory(false);
+    await reloadCategories();
+    if (category?.code) setForm((previous) => ({ ...previous, category: category.code }));
+    toast.success(`Category "${category?.name ?? ''}" added`);
+  };
 
   useEffect(() => {
     if (open) {
@@ -141,6 +216,7 @@ export const AssetFormDialog = ({ open, onClose, onSaved }) => {
   };
 
   return (
+    <>
     <FormDialog
       open={open}
       title="Add asset"
@@ -169,13 +245,31 @@ export const AssetFormDialog = ({ open, onClose, onSaved }) => {
         </Grid>
 
         <Grid size={{ xs: 12, sm: 4 }}>
-          <TextField select label="Category" value={form.category} onChange={set('category')} fullWidth>
-            {ASSET_CATEGORIES.map((category) => (
-              <MenuItem key={category} value={category}>
-                {humanize(category)}
-              </MenuItem>
-            ))}
-          </TextField>
+          {/* Stretch: the button takes the field's own height, whatever the density. */}
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'stretch' }}>
+            <TextField
+              select
+              label="Category"
+              value={form.category}
+              onChange={set('category')}
+              fullWidth
+              sx={{ minWidth: 0 }}
+            >
+              {categories.map((category) => (
+                <MenuItem key={category.code} value={category.code}>
+                  {category.name}
+                </MenuItem>
+              ))}
+            </TextField>
+            <Button
+              variant="outlined"
+              startIcon={<AddIcon />}
+              onClick={() => setAddingCategory(true)}
+              sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+            >
+              Add Category
+            </Button>
+          </Stack>
         </Grid>
 
         <Grid size={{ xs: 12, sm: 4 }}>
@@ -300,6 +394,18 @@ export const AssetFormDialog = ({ open, onClose, onSaved }) => {
         )}
       </Grid>
     </FormDialog>
+
+    {/*
+      A sibling, not a child: React carries events up through portals, so a
+      Save inside the asset form would submit the asset form too.
+    */}
+    <AddAssetCategoryDialog
+      open={addingCategory}
+      categories={categories}
+      onClose={() => setAddingCategory(false)}
+      onSaved={handleCategoryAdded}
+    />
+    </>
   );
 };
 

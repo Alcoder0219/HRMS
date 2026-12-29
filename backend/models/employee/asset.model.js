@@ -39,7 +39,19 @@ const assetSchema = new Schema(
 
     assetCode: { type: String, required: true, trim: true, uppercase: true, maxlength: 30 },
     name: { type: String, required: true, trim: true, maxlength: 120 },
-    category: { type: String, enum: Object.values(ASSET_CATEGORY), default: ASSET_CATEGORY.OTHER, index: true },
+    /**
+     * A built-in ASSET_CATEGORY code, or the code of a category added from the
+     * Add asset form (AssetCategory). Which of those exist is checked by the
+     * asset service; here only the shape of a code is.
+     */
+    category: {
+      type: String,
+      trim: true,
+      maxlength: 40,
+      match: [/^[\p{Lu}\p{Lo}\p{N}_]+$/u, 'Invalid asset category'],
+      default: ASSET_CATEGORY.OTHER,
+      index: true,
+    },
 
     serialNumber: { type: String, trim: true, maxlength: 60, default: null },
     make: { type: String, trim: true, maxlength: 60, default: null },

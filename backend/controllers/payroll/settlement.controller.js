@@ -3,6 +3,7 @@ import ApiResponse from '../../utils/ApiResponse.js';
 import settlementService from '../../services/payroll/settlement.service.js';
 import assetService from '../../services/employee/asset.service.js';
 import assetImportService from '../../services/employee/assetImport.service.js';
+import assetCategoryService from '../../services/employee/assetCategory.service.js';
 import ApiError from '../../utils/ApiError.js';
 import payrollRepository from '../../repositories/payroll/payroll.repository.js';
 import { buildSettlementPdf } from '../../helpers/pdf.helper.js';
@@ -113,6 +114,15 @@ export const createAsset = asyncHandler(async (req, res) =>
   ApiResponse.created(res, await assetService.createAsset(req.body, req), 'Asset added to the register'),
 );
 
+export const listAssetCategories = asyncHandler(async (req, res) =>
+  ApiResponse.ok(res, await assetCategoryService.listCategories(req)),
+);
+
+export const createAssetCategory = asyncHandler(async (req, res) => {
+  const category = await assetCategoryService.createCategory(req.body, req);
+  return ApiResponse.created(res, category, `Category "${category.name}" added`);
+});
+
 export const listAssets = asyncHandler(async (req, res) => {
   const result = await assetService.listAssets(query(req), req);
 
@@ -180,6 +190,8 @@ export default {
   dashboard,
   pdf,
   createAsset,
+  listAssetCategories,
+  createAssetCategory,
   listAssets,
   getAsset,
   assignAsset,

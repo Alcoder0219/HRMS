@@ -8,6 +8,7 @@ import {
 } from '../../utils/constants.js';
 import { SORTABLE_FIELDS } from '../../services/payroll/settlement.service.js';
 import { SORTABLE_FIELDS as ASSET_SORTABLE } from '../../services/employee/asset.service.js';
+import { CATEGORY_CODE_PATTERN, NAME_MAX } from '../../services/employee/assetCategory.service.js';
 
 const objectId = Joi.string().hex().length(24).messages({
   'string.hex': 'Must be a valid identifier',
@@ -200,8 +201,18 @@ const requiredAssetText = (label) =>
     'string.base': `${label} is required`,
   });
 
+/**
+ * A category code: a built-in one or one added from the form. Whether it
+ * exists is checked by the asset service. The Excel import keeps to the
+ * built-in list through `createAssetSchema`.
+ */
+const assetCategoryCode = Joi.string().trim().uppercase().pattern(CATEGORY_CODE_PATTERN).messages({
+  'string.pattern.base': 'Choose a category from the list',
+});
+
 export const createAssetFormSchema = {
   body: createAssetSchema.body.keys({
+    category: assetCategoryCode.default(ASSET_CATEGORY.OTHER),
     make: requiredAssetText('Make'),
     model: requiredAssetText('Model'),
     serialNumber: requiredAssetText('Serial number'),
@@ -236,13 +247,23 @@ export const lostAssetSchema = {
   }).default({}),
 };
 
+export const createAssetCategorySchema = {
+  body: Joi.object({
+    name: Joi.string().trim().max(NAME_MAX).required().messages({
+      'any.required': 'Enter a category name',
+      'string.empty': 'Enter a category name',
+      'string.max': `A category name can be at most ${NAME_MAX} characters`,
+    }),
+  }),
+};
+
 export const listAssetsSchema = {
   query: Joi.object({
     ...paging,
     sortBy: Joi.string().valid(...ASSET_SORTABLE),
     sortOrder: Joi.string().valid('asc', 'desc').default('asc'),
     status: Joi.string().valid(...Object.values(ASSET_STATUS)),
-    category: Joi.string().valid(...Object.values(ASSET_CATEGORY)),
+    category: assetCategoryCode,
     employeeId: objectId,
     search: Joi.string().trim().max(100).allow(''),
   }),
@@ -258,6 +279,7 @@ export default {
   releaseSchema,
   cancelSchema,
   listSettlementsSchema,
+  createAssetCategorySchema,
   createAssetSchema,
   createAssetFormSchema,
   assignAssetSchema,
