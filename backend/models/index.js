@@ -25,6 +25,7 @@ export { default as SalaryTemplate } from './organization/salaryTemplate.model.j
 
 export { default as Employee } from './employee/employee.model.js';
 export { default as Asset } from './employee/asset.model.js';
+export { default as AssetCategory } from './employee/assetCategory.model.js';
 
 export { default as Attendance } from './attendance/attendance.model.js';
 export { default as AttendanceSheet } from './attendance/attendanceSheet.model.js';

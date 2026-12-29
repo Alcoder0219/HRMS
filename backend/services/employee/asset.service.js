@@ -5,6 +5,7 @@ import { buildPagination, buildSort, buildSearch } from '../../utils/queryBuilde
 import Asset from '../../models/employee/asset.model.js';
 import employeeRepository from '../../repositories/employee/employee.repository.js';
 import { recordAudit } from '../../helpers/audit.helper.js';
+import { assertCategoryExists } from './assetCategory.service.js';
 import { allowedEmployeeIds, assertEmployeeAccess, employeeIdAllowed, unitDenied } from '../../helpers/unitScope.helper.js';
 
 const ENTITY = 'Asset';
@@ -42,6 +43,9 @@ const nextAssetCode = async (tenantId) => {
 };
 
 export const createAsset = async (payload, req) => {
+  // A built-in category, or one added from the Add asset form.
+  await assertCategoryExists(payload.category, req);
+
   const asset = await Asset.create({
     ...payload,
     tenantId: req.user.tenantId ?? null,

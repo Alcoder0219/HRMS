@@ -364,6 +364,18 @@ router.post(
   settlementController.createAsset,
 );
 
+// Asset categories: the built-in ones plus those added from the Add asset
+// form. Declared before `/assets/:id`, which would capture "categories".
+router.get('/assets/categories', requirePermission(ACTIONS.READ), settlementController.listAssetCategories);
+
+router.post(
+  '/assets/categories',
+  // Whoever may add an asset may add the category it needs.
+  requirePermission(ACTIONS.CREATE),
+  validate(settlementSchemas.createAssetCategorySchema),
+  settlementController.createAssetCategory,
+);
+
 // Bulk import. Declared before `/assets/:id`, which would capture "import".
 router.get('/assets/import/template', requirePermission(ACTIONS.CREATE), settlementController.downloadAssetTemplate);
 

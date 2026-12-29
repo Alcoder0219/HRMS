@@ -20,6 +20,7 @@ import PageHeader from '@components/common/PageHeader.jsx';
 import DataTable from '@components/common/DataTable.jsx';
 import { LoadingState, ErrorState } from '@components/common/StateBlock.jsx';
 import usePermissions from '@hooks/usePermissions.js';
+import useAssetCategories from '@hooks/useAssetCategories.js';
 import { RESOURCES, ACTIONS } from '@utils/permissions.js';
 import payrollService from '@services/modules/payroll.service.js';
 import { AssetAssignDialog, AssetReturnDialog, AssetLostDialog } from './components/AssetDialogs.jsx';
@@ -49,6 +50,8 @@ const AssetDetailPage = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const { can } = usePermissions();
+  // The label of a built-in or added category.
+  const { labelOf: categoryName } = useAssetCategories();
 
   const canUpdate = can(RESOURCES.PAYROLL, ACTIONS.UPDATE);
   const canApprove = can(RESOURCES.PAYROLL, ACTIONS.APPROVE);
@@ -164,7 +167,7 @@ const AssetDetailPage = () => {
     <Box>
       <PageHeader
         title={asset.name}
-        subtitle={`${asset.assetCode} · ${humanize(asset.category)}`}
+        subtitle={`${asset.assetCode} · ${categoryName(asset.category)}`}
         breadcrumbs={[
           { label: 'Home', to: PATHS.dashboard },
           { label: 'Employee Management' },
@@ -216,7 +219,7 @@ const AssetDetailPage = () => {
               <Divider sx={{ my: 2 }} />
 
               {line('Asset code', asset.assetCode)}
-              {line('Category', humanize(asset.category))}
+              {line('Category', categoryName(asset.category))}
               {line('Make / model', [asset.make, asset.model].filter(Boolean).join(' ') || '—')}
               {line('Serial number', asset.serialNumber || '—')}
               {line('Condition', humanize(asset.condition))}
