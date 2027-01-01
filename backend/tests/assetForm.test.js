@@ -42,7 +42,7 @@ let base;
 let token;
 let employee;
 
-const VALID = { name: 'Field laptop', category: 'LAPTOP', make: 'Dell', model: 'Latitude 5440', serialNumber: 'SN-1001' };
+const VALID = { name: 'Field laptop', category: 'LAPTOP', make: 'Dell', model: 'Latitude 5440', serialNumber: 'SN-1001', purchaseDate: '2026-11-30' };
 
 const post = async (path, body) => {
   const response = await fetch(`${base}${path}`, {
@@ -92,6 +92,25 @@ describe('add asset form', { skip: !reachable && 'MongoDB is not reachable on lo
       assert.equal(await models.Asset.countDocuments(), before, 'nothing was saved');
     });
   }
+
+  test('Issue Date is required: missing, empty or null is refused; a bad date is named', async () => {
+    const before = await models.Asset.countDocuments();
+    const { purchaseDate: _omitted, ...without } = VALID;
+    for (const body of [without, { ...VALID, purchaseDate: '' }, { ...VALID, purchaseDate: null }]) {
+      const response = await post('/payroll/assets', body);
+      assert.equal(response.status, 422, `purchaseDate=${JSON.stringify(body.purchaseDate)}`);
+      assert.match(messages(response.body), /Issue Date is required/);
+    }
+    const bad = await post('/payroll/assets', { ...VALID, purchaseDate: 'not-a-date' });
+    assert.equal(bad.status, 422);
+    assert.match(messages(bad.body), /Enter a valid Issue Date/);
+    assert.equal(await models.Asset.countDocuments(), before, 'nothing was saved');
+  });
+
+  test('the Excel import keeps Issue Date optional, as before', async () => {
+    const { createAssetSchema } = await import('../validators/payroll/settlement.validator.js');
+    assert.equal(createAssetSchema.body.validate({ name: 'Laptop', category: 'LAPTOP' }).error, undefined);
+  });
 
   test('valid values are accepted, trimmed, with the Issue date stored as before', async () => {
     const response = await post('/payroll/assets', {

@@ -4,14 +4,18 @@ const { Schema, model } = mongoose;
 
 /**
  * An asset category added by a user, beyond the built-in ones in
- * ASSET_CATEGORY (utils/constants.js), which stay in code and are never
- * stored here.
+ * ASSET_CATEGORY (utils/constants.js), which stay in code. A built-in one
+ * appears here only once renamed: a record under its own code holding the new
+ * name.
  *
  * `code` is what an asset stores in its `category`, the same way it stores a
  * built-in such as ACCESS_CARD; `name` is the label as it was typed. The code
  * is derived from the name -- upper-cased, every run of spaces or punctuation
  * one underscore -- so "Access card", "access-card" and " ACCESS  CARD " are
  * the same category, and that is how duplicates are refused.
+ *
+ * Renaming changes `name` only. The code stays, so every asset in the
+ * category keeps it.
  */
 const assetCategorySchema = new Schema(
   {

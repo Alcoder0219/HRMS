@@ -123,6 +123,11 @@ export const createAssetCategory = asyncHandler(async (req, res) => {
   return ApiResponse.created(res, category, `Category "${category.name}" added`);
 });
 
+export const renameAssetCategory = asyncHandler(async (req, res) => {
+  const category = await assetCategoryService.renameCategory(req.params.code, req.body, req);
+  return ApiResponse.ok(res, category, `Category renamed to "${category.name}"`);
+});
+
 export const listAssets = asyncHandler(async (req, res) => {
   const result = await assetService.listAssets(query(req), req);
 
@@ -192,6 +197,7 @@ export default {
   createAsset,
   listAssetCategories,
   createAssetCategory,
+  renameAssetCategory,
   listAssets,
   getAsset,
   assignAsset,

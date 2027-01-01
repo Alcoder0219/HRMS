@@ -80,6 +80,7 @@ const payrollService = {
   createAsset: (payload) => axiosClient.post(url('/assets'), payload),
   listAssetCategories: () => axiosClient.get(url('/assets/categories')),
   createAssetCategory: (payload) => axiosClient.post(url('/assets/categories'), payload),
+  renameAssetCategory: (code, payload) => axiosClient.patch(url(`/assets/categories/${encodeURIComponent(code)}`), payload),
   assignAsset: (id, payload) => axiosClient.post(url(`/assets/${id}/assign`), payload),
   returnAsset: (id, payload) => axiosClient.post(url(`/assets/${id}/return`), payload),
   markAssetLost: (id, payload) => axiosClient.post(url(`/assets/${id}/lost`), payload),

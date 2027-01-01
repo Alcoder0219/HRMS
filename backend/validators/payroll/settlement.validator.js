@@ -213,6 +213,12 @@ const assetCategoryCode = Joi.string().trim().uppercase().pattern(CATEGORY_CODE_
 export const createAssetFormSchema = {
   body: createAssetSchema.body.keys({
     category: assetCategoryCode.default(ASSET_CATEGORY.OTHER),
+    // Required on the form. Empty and null count as missing; the date is
+    // stored exactly as before.
+    purchaseDate: Joi.date().empty(['', null]).required().messages({
+      'any.required': 'Issue Date is required',
+      'date.base': 'Enter a valid Issue Date',
+    }),
     make: requiredAssetText('Make'),
     model: requiredAssetText('Model'),
     serialNumber: requiredAssetText('Serial number'),
@@ -247,14 +253,19 @@ export const lostAssetSchema = {
   }).default({}),
 };
 
+const categoryName = Joi.string().trim().max(NAME_MAX).required().messages({
+  'any.required': 'Enter a category name',
+  'string.empty': 'Enter a category name',
+  'string.max': `A category name can be at most ${NAME_MAX} characters`,
+});
+
 export const createAssetCategorySchema = {
-  body: Joi.object({
-    name: Joi.string().trim().max(NAME_MAX).required().messages({
-      'any.required': 'Enter a category name',
-      'string.empty': 'Enter a category name',
-      'string.max': `A category name can be at most ${NAME_MAX} characters`,
-    }),
-  }),
+  body: Joi.object({ name: categoryName }),
+};
+
+export const renameAssetCategorySchema = {
+  params: Joi.object({ code: Joi.string().pattern(CATEGORY_CODE_PATTERN).required() }),
+  body: Joi.object({ name: categoryName }),
 };
 
 export const listAssetsSchema = {
@@ -280,6 +291,7 @@ export default {
   cancelSchema,
   listSettlementsSchema,
   createAssetCategorySchema,
+  renameAssetCategorySchema,
   createAssetSchema,
   createAssetFormSchema,
   assignAssetSchema,

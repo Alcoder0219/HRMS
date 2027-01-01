@@ -376,6 +376,14 @@ router.post(
   settlementController.createAssetCategory,
 );
 
+router.patch(
+  '/assets/categories/:code',
+  // Renaming changes only the label; assets keep the category's code.
+  requirePermission(ACTIONS.UPDATE),
+  validate(settlementSchemas.renameAssetCategorySchema),
+  settlementController.renameAssetCategory,
+);
+
 // Bulk import. Declared before `/assets/:id`, which would capture "import".
 router.get('/assets/import/template', requirePermission(ACTIONS.CREATE), settlementController.downloadAssetTemplate);
 
