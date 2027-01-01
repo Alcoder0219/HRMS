@@ -24,7 +24,8 @@ import adminService from '@services/modules/admin.service.js';
 import organizationService from '@services/modules/organization.service.js';
 import { UNIT_UNRESTRICTED_ROLES, additionalUnitIds, employeeUnitOf, unitAccessRows } from '@utils/unitAccess.js';
 import { formatDateTime, humanize } from '@utils/format.js';
-import { employeeIdentifiers, getRowId } from '@utils/dataGrid.js';
+import { employeeIdentifiers } from '@utils/dataGrid.js';
+import { linkedEmployeeId, saveErrorMessage } from '@utils/userForm.js';
 import UnitAccessPermissions from './UnitAccessPermissions.jsx';
 
 export const ACCOUNT_STATUSES = ['PENDING', 'ACTIVE', 'SUSPENDED', 'LOCKED', 'DEACTIVATED'];
@@ -131,7 +132,8 @@ export const UserFormDialog = ({ open, user = null, myRole, roles = [], onClose,
 
     try {
       const { employee, ...payload } = form;
-      payload.employeeId = getRowId(employee) ?? null;
+      // null when no employee is linked -- never '' (see linkedEmployeeId).
+      payload.employeeId = linkedEmployeeId(employee);
       if (payload.phone === '') delete payload.phone;
       // A role that sees every unit keeps no unit list. Otherwise only the
       // additional units are saved -- the employee's own unit is implied.
@@ -146,7 +148,8 @@ export const UserFormDialog = ({ open, user = null, myRole, roles = [], onClose,
       onSaved();
       onClose();
     } catch (rejection) {
-      setError(rejection?.message ?? 'The account could not be saved');
+      // The field-by-field reason, not just "Validation failed".
+      setError(saveErrorMessage(rejection));
     } finally {
       setSaving(false);
     }
