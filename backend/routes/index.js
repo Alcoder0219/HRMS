@@ -9,6 +9,7 @@ import {
 import { RESOURCES } from '../utils/constants.js';
 
 import authRoutes from './auth/auth.routes.js';
+import publicRoutes from './public/public.routes.js';
 import tenantRoutes from './tenant/tenant.routes.js';
 import employeeRoutes from './employee/employee.routes.js';
 import organizationRoutes from './organization/organization.routes.js';
@@ -35,9 +36,13 @@ const router = Router();
 /*                                  Public                                    */
 /* -------------------------------------------------------------------------- */
 
-// The only unauthenticated branch. It manages its own public/protected split
-// internally, because sign-in cannot require being signed in.
+// Unauthenticated. /auth manages its own public/protected split internally,
+// because sign-in cannot require being signed in.
 router.use('/auth', authRoutes);
+
+// Read-only pages opened without an account: what a scanned asset QR sticker
+// shows. Nothing here writes, and each route names exactly what it returns.
+router.use('/public', publicRoutes);
 
 /* -------------------------------------------------------------------------- */
 /*                            Authenticated wall                              */

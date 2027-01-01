@@ -38,6 +38,7 @@ const EmployeeFormPage = lazy(() => import('@pages/employees/EmployeeFormPage.js
 const EmployeeDetailPage = lazy(() => import('@pages/employees/EmployeeDetailPage.jsx'));
 const EmployeeAssetsPage = lazy(() => import('@pages/employees/EmployeeAssetsPage.jsx'));
 const AssetDetailPage = lazy(() => import('@pages/employees/AssetDetailPage.jsx'));
+const AssetVerifyPage = lazy(() => import('@pages/public/AssetVerifyPage.jsx'));
 const EmployeeDocumentsPage = lazy(() => import('@pages/employees/EmployeeDocumentsPage.jsx'));
 const EmployeeMovementsPage = lazy(() => import('@pages/employees/EmployeeMovementsPage.jsx'));
 
@@ -139,6 +140,10 @@ export const ROUTES = [
       { path: PATHS.auth.verifyEmail, element: load(VerifyEmailPage) },
     ],
   },
+
+  // What an asset's QR sticker opens, for anyone who scans it: outside every
+  // guard and layout, so it needs no session and shows no app chrome.
+  { path: PATHS.assetVerify, element: load(AssetVerifyPage) },
 
   /* ------------------------------------------------------ authenticated -- */
   {

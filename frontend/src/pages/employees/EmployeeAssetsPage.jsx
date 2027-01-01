@@ -3,10 +3,13 @@ import { useNavigate } from 'react-router-dom';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
+import Checkbox from '@mui/material/Checkbox';
 import Chip from '@mui/material/Chip';
 import Grid from '@mui/material/Grid';
 import IconButton from '@mui/material/IconButton';
 import InputAdornment from '@mui/material/InputAdornment';
+import ListItemIcon from '@mui/material/ListItemIcon';
+import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
@@ -22,6 +25,9 @@ import ReturnIcon from '@mui/icons-material/AssignmentReturnOutlined';
 import DevicesIcon from '@mui/icons-material/DevicesOutlined';
 import InventoryIcon from '@mui/icons-material/InventoryOutlined';
 import HowToRegIcon from '@mui/icons-material/HowToRegOutlined';
+import QrIcon from '@mui/icons-material/QrCode2Outlined';
+import SelectedIcon from '@mui/icons-material/LibraryAddCheckOutlined';
+import FilterIcon from '@mui/icons-material/FilterListOutlined';
 
 import PageHeader from '@components/common/PageHeader.jsx';
 import DataTable from '@components/common/DataTable.jsx';
@@ -33,6 +39,8 @@ import usePermissions from '@hooks/usePermissions.js';
 import useAssetCategories from '@hooks/useAssetCategories.js';
 import { RESOURCES, ACTIONS } from '@utils/permissions.js';
 import payrollService from '@services/modules/payroll.service.js';
+import { downloadBlob } from '@services/modules/employee.service.js';
+import { MAX_QR_STICKERS, toggleOne, pageState, togglePage, stickerErrorMessage, openPdfTab, showPdf } from '@utils/assetQr.js';
 import {
   AssetFormDialog,
   AssetAssignDialog,
@@ -85,6 +93,10 @@ const EmployeeAssetsPage = () => {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [dialog, setDialog] = useState(null);
+  // QR stickers: the ticked assets (kept across pages), the menu, and a print in flight.
+  const [selected, setSelected] = useState(() => new Set());
+  const [qrMenu, setQrMenu] = useState(null);
+  const [printing, setPrinting] = useState(false);
 
   const { params, setTotal } = table;
 
@@ -116,10 +128,80 @@ const EmployeeAssetsPage = () => {
     load();
   };
 
+  /**
+   * Prints stickers: the tab opens at the click, the PDF fills it when ready.
+   * A failure closes the tab again and says why.
+   */
+  const printStickers = async (request, filename) => {
+    setQrMenu(null);
+    setPrinting(true);
+    const tab = openPdfTab();
+    try {
+      const blob = await request();
+      showPdf(tab, blob, filename, downloadBlob);
+    } catch (rejection) {
+      tab?.close();
+      setNotice({ severity: 'error', message: stickerErrorMessage(rejection) });
+    } finally {
+      setPrinting(false);
+    }
+  };
+
+  const printOne = (row) =>
+    printStickers(() => payrollService.printAssetQrSticker(getRowId(row)), `qr-sticker-${row.assetCode}.pdf`);
+
+  const printSelected = () =>
+    printStickers(() => payrollService.printAssetQrStickers({ assetIds: [...selected] }), `qr-stickers-${selected.size}.pdf`);
+
+  // Every asset the list's current filters match, on every page.
+  const printAllMatching = () =>
+    printStickers(
+      () =>
+        payrollService.printAssetQrStickers({
+          filters: {
+            search: params.search ?? '',
+            status: params.status ?? '',
+            category: params.category ?? '',
+            employeeId: employee ? getRowId(employee) : '',
+          },
+        }),
+      `qr-stickers-${table.total}.pdf`,
+    );
+
+  const pageIds = rows.map(getRowId);
+  const pageTicks = pageState(selected, pageIds);
+
   const assigned = rows.filter((row) => row.status === 'ASSIGNED').length;
   const available = rows.filter((row) => row.status === 'AVAILABLE').length;
 
+  // Ticking assets for a sheet of QR stickers; printing them needs the grant that issues assets.
+  const selectColumn = {
+    key: 'select',
+    width: 48,
+    label: (
+      <Checkbox
+        size="small"
+        checked={pageTicks.all}
+        indeterminate={pageTicks.some}
+        disabled={pageIds.length === 0}
+        onChange={() => setSelected((current) => togglePage(current, pageIds))}
+        slotProps={{ input: { 'aria-label': 'Select all assets on this page' } }}
+      />
+    ),
+    render: (row) => (
+      <Checkbox
+        size="small"
+        checked={selected.has(getRowId(row))}
+        // The row opens the asset; ticking it must not.
+        onClick={(event) => event.stopPropagation()}
+        onChange={() => setSelected((current) => toggleOne(current, getRowId(row)))}
+        slotProps={{ input: { 'aria-label': `Select ${row.assetCode}` } }}
+      />
+    ),
+  };
+
   const columns = [
+    ...(canUpdate ? [selectColumn] : []),
     { key: 'assetCode', label: 'Code', width: 120, sortable: true },
     {
       key: 'name',
@@ -203,7 +285,7 @@ const EmployeeAssetsPage = () => {
       key: 'actions',
       label: '',
       align: 'right',
-      width: 120,
+      width: canUpdate ? 150 : 120,
       render: (row) => (
         // Stops a row click from also opening the detail page underneath.
         <Stack direction="row" spacing={0.5} justifyContent="flex-end" onClick={(event) => event.stopPropagation()}>
@@ -212,6 +294,16 @@ const EmployeeAssetsPage = () => {
               <ViewIcon fontSize="small" />
             </IconButton>
           </Tooltip>
+
+          {canUpdate && (
+            <Tooltip title="Print QR sticker">
+              <span>
+                <IconButton size="small" aria-label={`Print QR sticker for ${row.assetCode}`} disabled={printing} onClick={() => printOne(row)}>
+                  <QrIcon fontSize="small" />
+                </IconButton>
+              </span>
+            </Tooltip>
+          )}
 
           {canUpdate && row.status === 'AVAILABLE' && (
             <Tooltip title="Issue">
@@ -248,12 +340,24 @@ const EmployeeAssetsPage = () => {
         actions={
           <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap data-print="hide">
             <ExportMenu
-              columns={columns}
+              // The tick boxes are not data.
+              columns={columns.filter((column) => column.key !== 'select')}
               rows={rows}
               filename="assets"
               totalCount={table.total}
               onError={(message) => setNotice({ severity: 'error', message })}
             />
+            {canUpdate && (
+              <Button
+                variant="outlined"
+                startIcon={<QrIcon />}
+                disabled={printing}
+                onClick={(event) => setQrMenu(event.currentTarget)}
+                aria-haspopup="menu"
+              >
+                {selected.size > 0 ? `QR stickers (${selected.size})` : 'QR stickers'}
+              </Button>
+            )}
             {canCreate && (
               <Button variant="outlined" startIcon={<UploadIcon />} onClick={() => setDialog({ type: 'import' })}>
                 Import Excel
@@ -267,6 +371,36 @@ const EmployeeAssetsPage = () => {
           </Stack>
         }
       />
+
+      <Menu anchorEl={qrMenu} open={Boolean(qrMenu)} onClose={() => setQrMenu(null)}>
+        <MenuItem disabled={selected.size === 0 || selected.size > MAX_QR_STICKERS} onClick={printSelected}>
+          <ListItemIcon>
+            <SelectedIcon fontSize="small" />
+          </ListItemIcon>
+          {selected.size > 0 ? `Print selected (${selected.size})` : 'Print selected (tick assets first)'}
+        </MenuItem>
+        <MenuItem disabled={table.total === 0 || table.total > MAX_QR_STICKERS} onClick={printAllMatching}>
+          <ListItemIcon>
+            <FilterIcon fontSize="small" />
+          </ListItemIcon>
+          {table.total > MAX_QR_STICKERS
+            ? `Print all matching (${table.total} -- narrow to ${MAX_QR_STICKERS.toLocaleString('en')})`
+            : `Print all matching (${table.total})`}
+        </MenuItem>
+        {selected.size > 0 && (
+          <MenuItem
+            onClick={() => {
+              setSelected(new Set());
+              setQrMenu(null);
+            }}
+          >
+            <ListItemIcon>
+              <ClearIcon fontSize="small" />
+            </ListItemIcon>
+            Clear selection
+          </MenuItem>
+        )}
+      </Menu>
 
       {notice && (
         <Alert severity={notice.severity} sx={{ mb: 2 }} onClose={() => setNotice(null)}>

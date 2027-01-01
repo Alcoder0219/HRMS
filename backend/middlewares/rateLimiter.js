@@ -39,4 +39,15 @@ export const authLimiter = rateLimit({
   skipSuccessfulRequests: true,
 });
 
+/**
+ * The public asset QR page. Anyone may open it, so it has its own budget: a
+ * person scanning stickers never comes near it, while a script walking random
+ * tokens is stopped long before it could find one (a token is 144 random bits).
+ */
+export const publicQrLimiter = rateLimit({
+  ...base,
+  windowMs: 60 * 1000,
+  limit: 60,
+});
+
 export default apiLimiter;

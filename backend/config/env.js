@@ -118,6 +118,15 @@ export const env = {
 
   clientUrl: read('CLIENT_URL', 'http://localhost:5173'),
 
+  /**
+   * The web address printed into asset QR stickers, as
+   * `<this>/asset/verify/<token>`. A printed sticker cannot be changed, so it
+   * must be the permanent public address of the HRMS. Falls back to CLIENT_URL,
+   * which is that address wherever it is set to the public site; set this only
+   * if CLIENT_URL has to point somewhere else.
+   */
+  assetQrBaseUrl: read('ASSET_QR_BASE_URL', read('CLIENT_URL', 'http://localhost:5173')).replace(/\/+$/, ''),
+
   jwt: {
     // Secrets are mandatory in every environment; a default would be a
     // production vulnerability waiting for someone to forget an override.

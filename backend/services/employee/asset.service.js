@@ -6,6 +6,7 @@ import Asset from '../../models/employee/asset.model.js';
 import employeeRepository from '../../repositories/employee/employee.repository.js';
 import { recordAudit } from '../../helpers/audit.helper.js';
 import { assertCategoryExists } from './assetCategory.service.js';
+import { ensureQrToken } from '../../helpers/assetQr.helper.js';
 import { allowedEmployeeIds, assertEmployeeAccess, employeeIdAllowed, unitDenied } from '../../helpers/unitScope.helper.js';
 
 const ENTITY = 'Asset';
@@ -95,6 +96,15 @@ export const assignAsset = async (assetId, { employeeId, assignedOn, condition, 
   asset.currentHolderId = employee._id;
   await asset.save();
 
+  // An issued asset gets its QR token now, if it has none yet; one it already
+  // has is kept, so a sticker on it shows the new holder. Not a reason to fail
+  // the issue: a token is also given when the sticker is printed.
+  try {
+    await ensureQrToken(asset._id);
+  } catch (error) {
+    logger.warn('Asset QR token not given on issue', { assetCode: asset.assetCode, error: error.message });
+  }
+
   await recordAudit({
     req,
     entity: ENTITY,
@@ -181,10 +191,8 @@ export const markAssetLost = async (assetId, { recoveryAmount, remarks }, req) =
 export const findHeldByEmployee = (employeeId) =>
   Asset.find({ currentHolderId: employeeId, status: ASSET_STATUS.ASSIGNED }).lean();
 
-export const listAssets = async (query, req) => {
-  const { page, limit, skip } = buildPagination(query);
-  const sort = buildSort(query, SORTABLE_FIELDS, { assetCode: 1 });
-
+/** The register's filters, as the list applies them -- and its QR sheet too. */
+export const assetListFilter = (query, req) => {
   const filter = { tenantId: req.user.tenantId ?? null, isActive: true };
   if (query.status) filter.status = query.status;
   if (query.category) filter.category = query.category;
@@ -197,6 +205,14 @@ export const listAssets = async (query, req) => {
   // `employeeId` filter naming someone in another unit returns nothing.
   const allowed = allowedEmployeeIds(req);
   if (allowed) filter.$and = [{ $or: [{ currentHolderId: null }, { currentHolderId: { $in: allowed } }] }];
+
+  return filter;
+};
+
+export const listAssets = async (query, req) => {
+  const { page, limit, skip } = buildPagination(query);
+  const sort = buildSort(query, SORTABLE_FIELDS, { assetCode: 1 });
+  const filter = assetListFilter(query, req);
 
   const [items, total] = await Promise.all([
     Asset.find(filter)
@@ -235,6 +251,7 @@ export default {
   markAssetLost,
   findHeldByEmployee,
   listAssets,
+  assetListFilter,
   getAsset,
   SORTABLE_FIELDS,
 };

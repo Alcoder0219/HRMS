@@ -84,6 +84,12 @@ const payrollService = {
   assignAsset: (id, payload) => axiosClient.post(url(`/assets/${id}/assign`), payload),
   returnAsset: (id, payload) => axiosClient.post(url(`/assets/${id}/return`), payload),
   markAssetLost: (id, payload) => axiosClient.post(url(`/assets/${id}/lost`), payload),
+  // QR codes: the asset's own, a new one in its place, and sticker PDFs.
+  getAssetQr: (id) => axiosClient.get(url(`/assets/${id}/qr`)),
+  regenerateAssetQr: (id) => axiosClient.post(url(`/assets/${id}/qr/regenerate`)),
+  printAssetQrSticker: (id) => axiosClient.get(url(`/assets/${id}/qr/sticker`), { responseType: 'blob' }),
+  // { assetIds } for the ticked assets, or { filters } for all that match.
+  printAssetQrStickers: (payload) => axiosClient.post(url('/assets/qr/stickers'), payload, { responseType: 'blob' }),
   downloadAssetTemplate: () => axiosClient.get(url('/assets/import/template'), { responseType: 'blob' }),
   importAssets: (file, dryRun = false) => {
     const form = new FormData();

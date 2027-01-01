@@ -280,6 +280,30 @@ export const listAssetsSchema = {
   }),
 };
 
+/**
+ * QR stickers for several assets: the ticked ones, or every asset the list's
+ * current filters match. The cap is what one PDF can sensibly hold (48 A4
+ * sheets); the service says so when the filters match more.
+ */
+export const MAX_QR_STICKERS = 1000;
+
+export const assetQrStickersSchema = {
+  body: Joi.object({
+    assetIds: Joi.array().items(objectId.required()).min(1).max(MAX_QR_STICKERS).unique().messages({
+      'array.min': 'Select at least one asset',
+      'array.max': `At most ${MAX_QR_STICKERS} stickers can be printed at once`,
+    }),
+    filters: Joi.object({
+      status: Joi.string().valid(...Object.values(ASSET_STATUS)).allow(''),
+      category: assetCategoryCode.allow(''),
+      employeeId: objectId.allow('', null),
+      search: Joi.string().trim().max(100).allow(''),
+    }),
+  })
+    .xor('assetIds', 'filters')
+    .messages({ 'object.missing': 'Select the assets to print', 'object.xor': 'Print either the selected assets or all matching assets' }),
+};
+
 export default {
   createSettlementSchema,
   recalculateSchema,
@@ -298,4 +322,5 @@ export default {
   returnAssetSchema,
   lostAssetSchema,
   listAssetsSchema,
+  assetQrStickersSchema,
 };
