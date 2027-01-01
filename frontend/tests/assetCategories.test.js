@@ -6,6 +6,7 @@ import {
   categoryCode,
   categoryLabel,
   cleanCategoryName,
+  duplicateMessage,
   findDuplicateCategory,
 } from '../src/utils/assetCategories.js';
 
@@ -42,4 +43,18 @@ test('an added category shows its own name; a code not in the list shows as befo
   assert.equal(categoryLabel(LIST, 'ACCESS_CARD'), 'Access Card');
   assert.equal(categoryLabel(LIST, 'NEW_THING'), 'New Thing');
   assert.equal(categoryLabel(LIST, null), '—');
+});
+
+test('renaming: the category being renamed is left out, so only its case may change', () => {
+  assert.equal(findDuplicateCategory(LIST, 'cctv', 'CCTV'), null, 'its own name in another case');
+  assert.equal(findDuplicateCategory(LIST, 'laptop', 'CCTV').name, 'Laptop', 'another category');
+});
+
+test('a renamed category keeps its code reserved, with a message that says whose it is', () => {
+  const renamed = [...LIST, { code: 'EXTERNAL_DEVICES', name: 'External Equipment', builtIn: false }];
+  const clash = findDuplicateCategory(renamed, 'External Devices');
+  assert.equal(clash.name, 'External Equipment');
+  assert.equal(duplicateMessage(clash, 'External Devices'), 'That name is taken by "External Equipment"');
+  assert.equal(duplicateMessage(findDuplicateCategory(renamed, 'external equipment'), 'external equipment'), '"External Equipment" already exists');
+  assert.equal(findDuplicateCategory(renamed, 'External Devices', 'EXTERNAL_DEVICES'), null, 'renaming it back is allowed');
 });

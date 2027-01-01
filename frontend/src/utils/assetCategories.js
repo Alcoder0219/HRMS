@@ -34,11 +34,26 @@ export const categoryCode = (name) =>
     .replace(/[^\p{L}\p{N}]+/gu, '_')
     .replace(/^_+|_+$/g, '');
 
-/** The existing category a typed name would duplicate, or null. */
-export const findDuplicateCategory = (categories = [], name = '') => {
+/**
+ * The category a typed name clashes with, or null: one whose current name is
+ * the same, or whose code is (a renamed category keeps the code it was created
+ * with). `exceptCode` leaves out the category being renamed.
+ */
+export const findDuplicateCategory = (categories = [], name = '', exceptCode = null) => {
   const code = categoryCode(name);
-  return code ? (categories.find((category) => category.code === code) ?? null) : null;
+  if (!code) return null;
+  return (
+    categories.find(
+      (category) => category.code !== exceptCode && (categoryCode(category.name) === code || category.code === code),
+    ) ?? null
+  );
 };
+
+/** The message for a clash found by `findDuplicateCategory`. */
+export const duplicateMessage = (duplicate, name) =>
+  categoryCode(duplicate.name) === categoryCode(name)
+    ? `"${duplicate.name}" already exists`
+    : `That name is taken by "${duplicate.name}"`;
 
 /** The label of a stored category code; a code not in the list is shown as before. */
 export const categoryLabel = (categories = [], code) => {
@@ -46,4 +61,4 @@ export const categoryLabel = (categories = [], code) => {
   return categories.find((category) => category.code === code)?.name ?? labelOf(code);
 };
 
-export default { BUILT_IN_ASSET_CATEGORIES, cleanCategoryName, categoryCode, findDuplicateCategory, categoryLabel };
+export default { BUILT_IN_ASSET_CATEGORIES, cleanCategoryName, categoryCode, findDuplicateCategory, duplicateMessage, categoryLabel };

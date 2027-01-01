@@ -5,7 +5,9 @@ import MenuItem from '@mui/material/MenuItem';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
+import Tooltip from '@mui/material/Tooltip';
 import AddIcon from '@mui/icons-material/Add';
+import EditIcon from '@mui/icons-material/EditOutlined';
 
 import FormDialog from '@components/common/FormDialog.jsx';
 import ImportDialog from '@components/common/ImportDialog.jsx';
@@ -14,8 +16,10 @@ import CurrencyAdornment from '@components/common/CurrencyAdornment.jsx';
 import payrollService from '@services/modules/payroll.service.js';
 import { humanize } from '@utils/format.js';
 import { getRowId, displayName } from '@utils/dataGrid.js';
-import { cleanCategoryName, findDuplicateCategory } from '@utils/assetCategories.js';
+import { cleanCategoryName, duplicateMessage, findDuplicateCategory } from '@utils/assetCategories.js';
 import useAssetCategories from '@hooks/useAssetCategories.js';
+import usePermissions from '@hooks/usePermissions.js';
+import { RESOURCES, ACTIONS } from '@utils/permissions.js';
 import { useToast } from '@contexts/ToastContext.jsx';
 
 /** Mirrors ASSET_CONDITION in backend/utils/constants.js. */
@@ -60,7 +64,7 @@ export const AddAssetCategoryDialog = ({ open, categories = [], onClose, onSaved
   const duplicate = clean ? findDuplicateCategory(categories, clean) : null;
   const tooLong = clean.length > CATEGORY_NAME_MAX;
   const fieldError = duplicate
-    ? `"${duplicate.name}" already exists`
+    ? duplicateMessage(duplicate, clean)
     : tooLong
       ? `At most ${CATEGORY_NAME_MAX} characters`
       : null;
@@ -108,6 +112,100 @@ export const AddAssetCategoryDialog = ({ open, categories = [], onClose, onSaved
 };
 
 /**
+ * Renames an existing asset category. Only its name changes: the category
+ * keeps its code, so every asset in it stays in it. Duplicates are flagged
+ * before sending by the server's own rule; the server has the last word.
+ */
+export const EditAssetCategoryDialog = ({ open, categories = [], initialCode = null, onClose, onSaved }) => {
+  const [code, setCode] = useState('');
+  const [name, setName] = useState('');
+  const [error, setError] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  // On opening, the category chosen in the asset form, under its current name.
+  useEffect(() => {
+    if (!open) return;
+    const start = categories.find((category) => category.code === initialCode) ?? categories[0] ?? null;
+    setCode(start?.code ?? '');
+    setName(start?.name ?? '');
+    setError(null);
+    // Only when the dialog opens: a later list refresh must not undo typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const current = categories.find((category) => category.code === code) ?? null;
+  const clean = cleanCategoryName(name);
+  const duplicate = clean ? findDuplicateCategory(categories, clean, code) : null;
+  const fieldError = !clean
+    ? 'Enter a category name'
+    : duplicate
+      ? duplicateMessage(duplicate, clean)
+      : clean.length > CATEGORY_NAME_MAX
+        ? `At most ${CATEGORY_NAME_MAX} characters`
+        : null;
+  const unchanged = Boolean(current) && clean === current.name;
+
+  const handleSubmit = async () => {
+    if (!current || fieldError || unchanged) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const response = await payrollService.renameAssetCategory(current.code, { name: clean });
+      onSaved(response.data, current.name);
+    } catch (rejection) {
+      setError(rejection?.message ?? 'The category could not be saved');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <FormDialog
+      open={open}
+      title="Edit category"
+      error={error}
+      submitting={submitting}
+      submitLabel="Save"
+      disabled={!current || Boolean(fieldError) || unchanged}
+      onSubmit={handleSubmit}
+      onClose={onClose}
+      maxWidth="xs"
+    >
+      <Stack spacing={2} sx={{ pt: 0.5 }}>
+        <TextField
+          select
+          label="Category"
+          value={code}
+          onChange={(event) => {
+            const next = categories.find((category) => category.code === event.target.value);
+            setCode(event.target.value);
+            setName(next?.name ?? '');
+          }}
+          fullWidth
+        >
+          {categories.map((category) => (
+            <MenuItem key={category.code} value={category.code}>
+              {category.name}
+            </MenuItem>
+          ))}
+        </TextField>
+        <TextField
+          label="Category Name"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          fullWidth
+          required
+          autoFocus
+          error={Boolean(fieldError)}
+          helperText={fieldError ?? 'Assets in this category keep it under the new name'}
+          slotProps={{ htmlInput: { maxLength: CATEGORY_NAME_MAX + 10 } }}
+        />
+      </Stack>
+    </FormDialog>
+  );
+};
+
+/**
  * Add an item to the asset register.
  *
  * `assetCode` is optional -- the server generates one when it is left blank,
@@ -124,7 +222,18 @@ export const AssetFormDialog = ({ open, onClose, onSaved }) => {
   // Categories from the server: the built-in ones plus any added.
   const { categories, reload: reloadCategories } = useAssetCategories({ enabled: open });
   const [addingCategory, setAddingCategory] = useState(false);
+  const [editingCategory, setEditingCategory] = useState(false);
   const toast = useToast();
+  // Renaming a category needs the same permission as changing an asset.
+  const { can } = usePermissions();
+  const canEditCategories = can(RESOURCES.PAYROLL, ACTIONS.UPDATE);
+
+  const handleCategoryRenamed = async (category, previousName) => {
+    setEditingCategory(false);
+    // The code is unchanged, so the form's choice stays; only its label moves.
+    await reloadCategories();
+    toast.success(`Category "${previousName}" renamed to "${category?.name ?? ''}"`);
+  };
 
   const handleCategoryAdded = async (category) => {
     setAddingCategory(false);
@@ -144,8 +253,8 @@ export const AssetFormDialog = ({ open, onClose, onSaved }) => {
 
   const set = (field) => (event) => setForm((previous) => ({ ...previous, [field]: event.target.value }));
 
-  /** Make, Model and Serial Number are required; spaces alone do not count. */
-  const REQUIRED = { make: 'Make', model: 'Model', serialNumber: 'Serial number' };
+  /** Make, Model, Serial Number and Issue Date are required; spaces alone do not count. */
+  const REQUIRED = { make: 'Make', model: 'Model', serialNumber: 'Serial number', purchaseDate: 'Issue Date' };
   const missing = Object.keys(REQUIRED).filter((field) => !form[field].trim());
   const requiredProps = (field) => {
     const showError = touched[field] && missing.includes(field);
@@ -244,7 +353,8 @@ export const AssetFormDialog = ({ open, onClose, onSaved }) => {
           />
         </Grid>
 
-        <Grid size={{ xs: 12, sm: 4 }}>
+        {/* Wider than the other cells: the Category field shares its row with two buttons. */}
+        <Grid size={{ xs: 12, sm: 6 }}>
           {/* Stretch: the button takes the field's own height, whatever the density. */}
           <Stack direction="row" spacing={1} sx={{ alignItems: 'stretch' }}>
             <TextField
@@ -269,14 +379,26 @@ export const AssetFormDialog = ({ open, onClose, onSaved }) => {
             >
               Add Category
             </Button>
+            {canEditCategories && (
+              <Tooltip title="Edit category">
+                <Button
+                  variant="outlined"
+                  aria-label="Edit category"
+                  onClick={() => setEditingCategory(true)}
+                  sx={{ flexShrink: 0, minWidth: 0, px: 1.25 }}
+                >
+                  <EditIcon fontSize="small" />
+                </Button>
+              </Tooltip>
+            )}
           </Stack>
         </Grid>
 
-        <Grid size={{ xs: 12, sm: 4 }}>
+        <Grid size={{ xs: 12, sm: 3 }}>
           <TextField label="Make" value={form.make} onChange={set('make')} fullWidth {...requiredProps('make')} />
         </Grid>
 
-        <Grid size={{ xs: 12, sm: 4 }}>
+        <Grid size={{ xs: 12, sm: 3 }}>
           <TextField label="Model" value={form.model} onChange={set('model')} fullWidth {...requiredProps('model')} />
         </Grid>
 
@@ -308,11 +430,12 @@ export const AssetFormDialog = ({ open, onClose, onSaved }) => {
 
         <Grid size={{ xs: 12, sm: 4 }}>
           <TextField
-            label="Issue date"
+            label="Issue Date"
             type="date"
             value={form.purchaseDate}
             onChange={set('purchaseDate')}
             fullWidth
+            {...requiredProps('purchaseDate')}
             slotProps={{ inputLabel: { shrink: true } }}
           />
         </Grid>
@@ -404,6 +527,13 @@ export const AssetFormDialog = ({ open, onClose, onSaved }) => {
       categories={categories}
       onClose={() => setAddingCategory(false)}
       onSaved={handleCategoryAdded}
+    />
+    <EditAssetCategoryDialog
+      open={editingCategory}
+      categories={categories}
+      initialCode={form.category}
+      onClose={() => setEditingCategory(false)}
+      onSaved={handleCategoryRenamed}
     />
     </>
   );
