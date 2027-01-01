@@ -4,6 +4,7 @@ import settlementService from '../../services/payroll/settlement.service.js';
 import assetService from '../../services/employee/asset.service.js';
 import assetImportService from '../../services/employee/assetImport.service.js';
 import assetCategoryService from '../../services/employee/assetCategory.service.js';
+import assetQrService from '../../services/employee/assetQr.service.js';
 import ApiError from '../../utils/ApiError.js';
 import payrollRepository from '../../repositories/payroll/payroll.repository.js';
 import { buildSettlementPdf } from '../../helpers/pdf.helper.js';
@@ -154,6 +155,36 @@ export const markAssetLost = asyncHandler(async (req, res) =>
   ApiResponse.ok(res, await assetService.markAssetLost(req.params.id, req.body, req), 'Asset marked as lost'),
 );
 
+/* --------------------------------------------------------- asset QR -- */
+
+const sendPdf = (res, { pdf, filename }) => {
+  res.setHeader('Content-Type', 'application/pdf');
+  // Inline: opened in the browser's viewer, to print from there.
+  res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(200).send(pdf);
+};
+
+export const getAssetQr = asyncHandler(async (req, res) =>
+  ApiResponse.ok(res, await assetQrService.getAssetQr(req.params.id, req)),
+);
+
+export const regenerateAssetQr = asyncHandler(async (req, res) =>
+  ApiResponse.ok(
+    res,
+    await assetQrService.regenerateAssetQr(req.params.id, req),
+    'New QR code generated. Stickers printed before no longer work; print a new one.',
+  ),
+);
+
+export const printAssetQrSticker = asyncHandler(async (req, res) =>
+  sendPdf(res, await assetQrService.buildAssetSticker(req.params.id, req)),
+);
+
+export const printAssetQrStickers = asyncHandler(async (req, res) =>
+  sendPdf(res, await assetQrService.buildAssetStickers(req.body, req)),
+);
+
 export const downloadAssetTemplate = asyncHandler(async (_req, res) => {
   const buffer = await assetImportService.buildAssetImportTemplate();
 
@@ -205,4 +236,8 @@ export default {
   markAssetLost,
   downloadAssetTemplate,
   importAssets,
+  getAssetQr,
+  regenerateAssetQr,
+  printAssetQrSticker,
+  printAssetQrStickers,
 };

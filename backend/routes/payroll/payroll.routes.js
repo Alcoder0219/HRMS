@@ -384,6 +384,16 @@ router.patch(
   settlementController.renameAssetCategory,
 );
 
+// QR stickers for several assets. Declared before `/assets/:id`, which would
+// capture "qr". Printing gives an asset its QR token if it has none, so it
+// takes the same grant as issuing one.
+router.post(
+  '/assets/qr/stickers',
+  requirePermission(ACTIONS.UPDATE),
+  validate(settlementSchemas.assetQrStickersSchema),
+  settlementController.printAssetQrStickers,
+);
+
 // Bulk import. Declared before `/assets/:id`, which would capture "import".
 router.get('/assets/import/template', requirePermission(ACTIONS.CREATE), settlementController.downloadAssetTemplate);
 
@@ -399,6 +409,28 @@ router.get(
   requirePermission(ACTIONS.READ),
   validate(settlementSchemas.idParamSchema),
   settlementController.getAsset,
+);
+
+router.get(
+  '/assets/:id/qr',
+  requirePermission(ACTIONS.READ),
+  validate(settlementSchemas.idParamSchema),
+  settlementController.getAssetQr,
+);
+
+router.get(
+  '/assets/:id/qr/sticker',
+  requirePermission(ACTIONS.UPDATE),
+  validate(settlementSchemas.idParamSchema),
+  settlementController.printAssetQrSticker,
+);
+
+router.post(
+  '/assets/:id/qr/regenerate',
+  // Revokes the sticker on the asset, so it takes the grant that issues it.
+  requirePermission(ACTIONS.UPDATE),
+  validate(settlementSchemas.idParamSchema),
+  settlementController.regenerateAssetQr,
 );
 
 router.post(

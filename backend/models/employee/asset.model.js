@@ -81,6 +81,17 @@ const assetSchema = new Schema(
     notes: { type: String, trim: true, maxlength: 500, default: null },
     isActive: { type: Boolean, default: true },
 
+    /**
+     * The secret in this asset's QR sticker (`/asset/verify/<token>`): random,
+     * unguessable, and unrelated to the record's id or code. Given once -- when
+     * the asset is first issued or its sticker first printed -- and kept for the
+     * asset's life, so the sticker keeps working as it changes hands. Replacing
+     * it revokes every sticker printed with the old one. Left unset on assets
+     * that have never needed one, so existing records are untouched.
+     */
+    qrToken: { type: String, default: undefined, select: false },
+    qrGeneratedAt: { type: Date, default: undefined },
+
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   },
   { timestamps: true, toJSON: { virtuals: true }, toObject: { virtuals: true } },
@@ -89,6 +100,9 @@ const assetSchema = new Schema(
 assetSchema.index({ tenantId: 1, assetCode: 1 }, { unique: true });
 // The exit query: everything still held by this person.
 assetSchema.index({ currentHolderId: 1, status: 1 });
+// One asset per QR token. Partial, so the assets without a token -- every
+// existing one until it needs it -- are not all "duplicates" of nothing.
+assetSchema.index({ qrToken: 1 }, { unique: true, partialFilterExpression: { qrToken: { $type: 'string' } } });
 
 assetSchema.virtual('currentAssignment').get(function currentAssignment() {
   return (this.assignments ?? []).find((entry) => !entry.returnedOn) ?? null;

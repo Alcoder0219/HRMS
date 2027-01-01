@@ -24,6 +24,7 @@ import useAssetCategories from '@hooks/useAssetCategories.js';
 import { RESOURCES, ACTIONS } from '@utils/permissions.js';
 import payrollService from '@services/modules/payroll.service.js';
 import { AssetAssignDialog, AssetReturnDialog, AssetLostDialog } from './components/AssetDialogs.jsx';
+import AssetQrPanel from './components/AssetQrPanel.jsx';
 import { formatCurrency, formatDate, humanize } from '@utils/format.js';
 import { displayName, employeeIdentifiers } from '@utils/dataGrid.js';
 import { PATHS } from '@routes/paths.js';
@@ -265,6 +266,10 @@ const AssetDetailPage = () => {
                   <Typography variant="body2">{asset.notes}</Typography>
                 </>
               )}
+
+              <Divider sx={{ my: 2 }} />
+              {/* Remounted with each reload, so an issue that created the QR code shows it. */}
+              <AssetQrPanel key={asset.updatedAt} asset={asset} canUpdate={canUpdate} onNotice={setNotice} />
             </CardContent>
           </Card>
         </Grid>

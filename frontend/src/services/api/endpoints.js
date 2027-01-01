@@ -5,6 +5,8 @@
  */
 export const ENDPOINTS = {
   auth: '/auth',
+  // No session: what a scanned asset QR sticker shows.
+  public: '/public',
   tenants: '/tenants',
   employees: '/employees',
   organization: '/organization',

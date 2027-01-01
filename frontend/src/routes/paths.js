@@ -17,6 +17,9 @@ export const PATHS = {
     verifyEmail: '/auth/verify-email',
   },
 
+  // Public: what an asset's QR sticker opens. No sign-in.
+  assetVerify: '/asset/verify/:token',
+
   dashboard: '/dashboard',
 
   // The one authenticated screen an account on a temporary password may open.
