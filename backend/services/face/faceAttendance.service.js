@@ -19,7 +19,13 @@ import { distanceInMetres, isValidCoordinate } from '../../helpers/geo.helper.js
 import { recordAudit } from '../../helpers/audit.helper.js';
 import { openEmbeddings } from '../../helpers/faceCrypto.helper.js';
 import { bestSimilarity } from '../../helpers/faceGeometry.helper.js';
-import { ingestFacePunch, FACE_PUNCH_OUTCOME } from '../attendance/attendanceIngest.service.js';
+import {
+  ingestFacePunch,
+  facePunchDay,
+  punchTypeRefusal,
+  FACE_PUNCH_OUTCOME,
+  PUNCH_TYPE_REFUSAL,
+} from '../attendance/attendanceIngest.service.js';
 import engine from './faceEngine.service.js';
 import { TEMPLATE_MODEL_VERSION } from './faceModels.js';
 import verification, { FACE_FAILURE, FaceError } from './faceVerification.service.js';
@@ -228,15 +234,29 @@ const claimPunchSlot = async (profileId, now) => {
 const releasePunchSlot = (profileId, now, previous) =>
   FaceProfile.updateOne({ _id: profileId, lastPunchAt: now }, { $set: { lastPunchAt: previous } }).catch(() => undefined);
 
+/** What an employee is told when the Check In / Check Out they chose does not fit the day. */
+const PUNCH_TYPE_MESSAGES = {
+  [PUNCH_TYPE_REFUSAL.ALREADY_CHECKED_IN]: [FACE_FAILURE.ALREADY_CHECKED_IN, 'You have already checked in.'],
+  [PUNCH_TYPE_REFUSAL.ALREADY_CHECKED_OUT]: [FACE_FAILURE.ALREADY_CHECKED_OUT, 'You have already checked out.'],
+  [PUNCH_TYPE_REFUSAL.NOT_CHECKED_IN]: [FACE_FAILURE.NOT_CHECKED_IN, 'Please check in first.'],
+};
+
+const punchTypeError = (refusal) => {
+  const [reason, message] = PUNCH_TYPE_MESSAGES[refusal];
+  return new FaceError(reason, message, { status: 409 });
+};
+
 /** Writes the verified punch and turns every non-recorded outcome into a clear refusal. */
-const writePunch = async ({ employee, profile, now, deviceId, location, face }, req) => {
+const writePunch = async ({ employee, profile, now, deviceId, location, face, punchType = null }, req) => {
   const previous = await claimPunchSlot(profile._id, now);
 
   try {
     const result = await ingestFacePunch(
-      { employee, time: now, deviceId, location, face, duplicateWindowMinutes: env.face.duplicateWindowMinutes },
+      { employee, time: now, deviceId, location, face, duplicateWindowMinutes: env.face.duplicateWindowMinutes, punchType },
       req,
     );
+
+    if (result.outcome === FACE_PUNCH_OUTCOME.REFUSED) throw punchTypeError(result.refusal);
 
     if (result.outcome === FACE_PUNCH_OUTCOME.HELD) {
       throw new FaceError(
@@ -311,9 +331,10 @@ const loadEmployee = (tenantId, employeeId) =>
 
 /**
  * Mobile: the signed-in employee, their own approved face, at a unit their
- * GPS position places them in.
+ * GPS position places them in. `punchType` is the action they chose -- 'IN'
+ * (Check In) or 'OUT' (Check Out) -- and only that action is recorded.
  */
-export const markMobile = async ({ challengeId, frames, location }, req) => {
+export const markMobile = async ({ challengeId, frames, location, punchType }, req) => {
   engine.assertAvailable();
   const tenantId = req.user.tenantId ?? null;
 
@@ -324,6 +345,7 @@ export const markMobile = async ({ challengeId, frames, location }, req) => {
       deviceType: FACE_DEVICE_TYPE.MOBILE,
       userId: req.user.id,
       employeeId: req.user.employeeId ?? null,
+      punchType: punchType ?? null,
       location: location
         ? { latitude: location.latitude ?? null, longitude: location.longitude ?? null, accuracy: location.accuracy ?? null }
         : null,
@@ -341,6 +363,12 @@ export const markMobile = async ({ challengeId, frames, location }, req) => {
 
       const profile = await FaceProfile.findOne({ tenantId, employeeId: employee._id }).select('+template').lean();
       const templates = approvedTemplate(profile);
+
+      // The chosen action against today's attendance, before any face work.
+      // Checked again, atomically, when the punch is written.
+      const { existing } = await facePunchDay(employee);
+      const early = punchTypeRefusal(existing?.punches ?? [], punchType);
+      if (early) throw punchTypeError(early);
 
       // Location before the expensive face work: no point matching a face 5 km away.
       const position = validateLocation(location);
@@ -366,6 +394,7 @@ export const markMobile = async ({ challengeId, frames, location }, req) => {
           profile,
           now,
           deviceId: 'FACE-MOBILE',
+          punchType,
           location: {
             ...position,
             withinGeofence: true,
@@ -531,7 +560,18 @@ export const myStatus = async (req) => {
   const profile = employee ? await FaceProfile.findOne({ tenantId, employeeId: employee._id }).lean() : null;
 
   let units = [];
+  let today = null;
   if (employee) {
+    // Today's attendance, as Check In / Check Out read it (first punch in, last out).
+    const { day, existing } = await facePunchDay(employee);
+    const count = existing?.punches?.length ?? 0;
+    today = {
+      attendanceDate: day,
+      checkedIn: count > 0,
+      checkedOut: count > 1,
+      checkInAt: existing?.checkInAt ?? null,
+      checkOutAt: existing?.checkOutAt ?? null,
+    };
     const ids = await eligibleUnitIds(employee);
     const found = await Unit.find({ _id: { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) }, tenantId }).lean();
     units = found.map((unit) => ({
@@ -558,6 +598,7 @@ export const myStatus = async (req) => {
         }
       : null,
     units,
+    today,
     settings: {
       duplicateWindowMinutes: env.face.duplicateWindowMinutes,
       maxGpsAccuracyMetres: env.face.maxGpsAccuracyMetres,

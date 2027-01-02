@@ -43,7 +43,10 @@ phone / kiosk browser                      hrms-backend (Cloud Run, same service
                                             7. SFace 128-d embedding → compare with the approved,
                                                encrypted template
                                             8. phone: geofence (Haversine) against the unit
-                                            9. IN if first punch of the shift day, else OUT
+                                            9. phone: the employee's choice -- Check In only if the
+                                               shift day has no punch, Check Out only if it has
+                                               exactly one (written atomically); kiosk: IN if first
+                                               punch of the shift day, else OUT
                                            10. existing attendance pipeline (shift day, hold rules,
                                                recompute) — source FACE, device MOBILE/KIOSK
 ```

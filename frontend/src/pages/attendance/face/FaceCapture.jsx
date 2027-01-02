@@ -36,6 +36,11 @@ import {
  * The preview is mirrored, as people expect a selfie view to be; the frames
  * sent are the camera's own, unmirrored -- which is what the server measures
  * head turns against.
+ *
+ * `actions` (optional) replaces the single start button with one button per
+ * action -- `[{ value, label, color, icon }]`. The pressed action is passed to
+ * `onStart(value)`, fixed for that attempt, and named on the preview while
+ * the capture runs. Without it there is one button, labelled `startLabel`.
  */
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
@@ -51,6 +56,7 @@ const PromptIcon = ({ step, large }) => {
 const FaceCapture = ({
   onStart,
   onComplete,
+  actions = null,
   startLabel = 'Start',
   disabled = false,
   large = false,
@@ -65,6 +71,7 @@ const FaceCapture = ({
   const [phase, setPhase] = useState('idle'); // idle | preparing | capturing | verifying
   const [step, setStep] = useState(null); // { step, index } of the prompt showing
   const [progress, setProgress] = useState(0);
+  const [chosen, setChosen] = useState(null); // the action of the attempt in progress
 
   const stopCamera = () => {
     stream.current?.getTracks().forEach((track) => track.stop());
@@ -119,19 +126,24 @@ const FaceCapture = ({
     return data;
   };
 
-  const run = async () => {
+  const run = async (action) => {
     if (cameraState !== 'ready' || phase !== 'idle') return;
     setPhase('preparing');
+    setChosen(action ?? null);
     setProgress(0);
     let challenge;
     try {
-      challenge = await onStart();
+      challenge = await onStart(action);
     } catch {
-      if (mounted.current) setPhase('idle');
+      if (mounted.current) {
+        setPhase('idle');
+        setChosen(null);
+      }
       return;
     }
     if (!challenge || !mounted.current) {
       setPhase('idle');
+      setChosen(null);
       return;
     }
 
@@ -151,6 +163,7 @@ const FaceCapture = ({
       await sleep(shot.atMs - (performance.now() - started));
       if (!mounted.current || !video.current?.videoWidth) {
         setPhase('idle');
+        setChosen(null);
         return;
       }
       frames.push({ step: shot.stepIndex, image: grabFrame() });
@@ -165,12 +178,15 @@ const FaceCapture = ({
       if (mounted.current) {
         setPhase('idle');
         setProgress(0);
+        setChosen(null);
       }
     }
   };
 
   const busy = phase !== 'idle';
   const size = large ? { maxWidth: 560 } : { maxWidth: 420 };
+  const chosenAction = actions?.find((action) => action.value === chosen) ?? null;
+  const busyLabel = phase === 'preparing' ? 'Preparing…' : 'Please wait…';
 
   return (
     <Stack spacing={1.5} sx={{ alignItems: 'center', width: '100%' }}>
@@ -211,6 +227,27 @@ const FaceCapture = ({
           }}
         />
 
+        {/* The action this attempt will record, for as long as it runs. */}
+        {chosenAction && busy && (
+          <Box
+            sx={{
+              position: 'absolute',
+              top: 12,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              px: 2,
+              py: 0.5,
+              borderRadius: 5,
+              bgcolor: `${chosenAction.color}.main`,
+              color: `${chosenAction.color}.contrastText`,
+              fontWeight: 600,
+              boxShadow: 2,
+            }}
+          >
+            {chosenAction.label}
+          </Box>
+        )}
+
         {cameraState === 'starting' && (
           <Stack sx={{ justifyContent: 'center', alignItems: 'center', position: 'absolute', inset: 0 }}>
             <CircularProgress sx={{ color: 'common.white' }} />
@@ -233,7 +270,7 @@ const FaceCapture = ({
             ) : (
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                 <CircularProgress size={22} sx={{ color: 'common.white' }} />
-                <Typography variant={large ? 'h5' : 'h6'}>Verifying…</Typography>
+                <Typography variant={large ? 'h5' : 'h6'}>{chosenAction ? `Verifying ${chosenAction.label}…` : 'Verifying…'}</Typography>
               </Stack>
             )}
           </Stack>
@@ -256,16 +293,35 @@ const FaceCapture = ({
         </Alert>
       ) : (
         <>
-          <Button
-            variant="contained"
-            size={large ? 'large' : 'medium'}
-            startIcon={busy ? <CircularProgress size={18} color="inherit" /> : <CameraIcon />}
-            onClick={run}
-            disabled={disabled || busy || cameraState !== 'ready'}
-            sx={{ minWidth: 220, ...(large ? { py: 1.5, fontSize: '1.15rem' } : {}) }}
-          >
-            {phase === 'preparing' ? 'Preparing…' : phase === 'idle' ? startLabel : 'Please wait…'}
-          </Button>
+          {actions ? (
+            <Stack direction="row" spacing={2} sx={{ width: '100%', ...size, justifyContent: 'center' }}>
+              {actions.map((action) => (
+                <Button
+                  key={action.value}
+                  variant="contained"
+                  color={action.color}
+                  size="large"
+                  startIcon={busy && chosen === action.value ? <CircularProgress size={18} color="inherit" /> : action.icon}
+                  onClick={() => run(action.value)}
+                  disabled={disabled || busy || cameraState !== 'ready'}
+                  sx={{ flex: 1, py: 1.25, fontWeight: 600 }}
+                >
+                  {busy && chosen === action.value ? busyLabel : action.label}
+                </Button>
+              ))}
+            </Stack>
+          ) : (
+            <Button
+              variant="contained"
+              size={large ? 'large' : 'medium'}
+              startIcon={busy ? <CircularProgress size={18} color="inherit" /> : <CameraIcon />}
+              onClick={() => run()}
+              disabled={disabled || busy || cameraState !== 'ready'}
+              sx={{ minWidth: 220, ...(large ? { py: 1.5, fontSize: '1.15rem' } : {}) }}
+            >
+              {phase === 'preparing' ? 'Preparing…' : phase === 'idle' ? startLabel : 'Please wait…'}
+            </Button>
+          )}
           {!busy && (
             <Typography variant="caption" color="text.secondary" align="center" sx={size}>
               {hint} {CAPTURE_EXPLAINER}

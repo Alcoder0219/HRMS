@@ -9,21 +9,40 @@ import Grid from '@mui/material/Grid';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import CheckIcon from '@mui/icons-material/CheckCircleOutlined';
+import CheckInIcon from '@mui/icons-material/LoginRounded';
+import CheckOutIcon from '@mui/icons-material/LogoutRounded';
 import PlaceIcon from '@mui/icons-material/PlaceOutlined';
 
 import FaceCapture from './FaceCapture.jsx';
+import { useToast } from '@contexts/ToastContext.jsx';
 import { faceService } from '@services/modules/face.service.js';
-import { faceErrorMessage, locationErrorMessage, locationPermission, readPrecisePosition } from '@utils/faceCapture.js';
+import {
+  PUNCH_ACTION_LABELS,
+  PUNCH_TYPE_REFUSALS,
+  faceErrorMessage,
+  locationErrorMessage,
+  locationPermission,
+  punchTypeMessage,
+  readPrecisePosition,
+} from '@utils/faceCapture.js';
 import { formatDateTime } from '@utils/format.js';
+
+const PUNCH_ACTIONS = [
+  { value: 'IN', label: PUNCH_ACTION_LABELS.IN, color: 'success', icon: <CheckInIcon /> },
+  { value: 'OUT', label: PUNCH_ACTION_LABELS.OUT, color: 'error', icon: <CheckOutIcon /> },
+];
 
 /**
  * Face Attendance: the employee marks attendance on their own phone.
  *
- * Order: location first (one reading, nothing tracked), then the liveness
- * capture, then the server checks geofence, liveness and identity and decides
- * IN or OUT. The unit is worked out by the server from the position.
+ * The employee chooses Check In or Check Out first; that choice is fixed for
+ * the attempt and is the only action submitted. Then the location (one
+ * reading, nothing tracked) and the liveness capture, then the server checks
+ * the choice against today's attendance, geofence, liveness and identity. The
+ * unit is worked out by the server from the position.
  */
 const FaceAttendanceSection = ({ status, onChanged }) => {
+  const toast = useToast();
   const [position, setPosition] = useState(null);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
@@ -53,9 +72,15 @@ const FaceAttendanceSection = ({ status, onChanged }) => {
   // With location already allowed it is read while the face is captured, so
   // the person is not kept waiting for it first; otherwise it is read before
   // the capture, so the browser's permission dialog cannot cover the camera.
-  const start = async () => {
+  const start = async (punchType) => {
     setError(null);
     setResult(null);
+    const refusal = punchTypeMessage(status?.today, punchType);
+    if (refusal) {
+      setError(refusal);
+      toast.warning(refusal);
+      throw new Error(refusal);
+    }
     const permission = await locationPermission();
     if (permission === 'denied') {
       setError(locationErrorMessage({ code: 1 }));
@@ -76,7 +101,7 @@ const FaceAttendanceSection = ({ status, onChanged }) => {
     }
     try {
       const response = await faceService.challenge('ATTEND');
-      return { ...response.data, reading };
+      return { ...response.data, reading, punchType };
     } catch (rejection) {
       setError(faceErrorMessage(rejection));
       throw rejection;
@@ -92,11 +117,17 @@ const FaceAttendanceSection = ({ status, onChanged }) => {
       return;
     }
     try {
-      const response = await faceService.punch({ challengeId: challenge.challengeId, frames, location: fix });
+      const response = await faceService.punch({ challengeId: challenge.challengeId, frames, location: fix, punchType: challenge.punchType });
       setResult(response.data);
+      toast.success(`${PUNCH_ACTION_LABELS[response.data.punchType] ?? 'Attendance'} successful`);
       onChanged?.();
     } catch (rejection) {
-      setError(faceErrorMessage(rejection));
+      const message = faceErrorMessage(rejection);
+      setError(message);
+      if (PUNCH_TYPE_REFUSALS.includes(rejection?.code)) {
+        toast.warning(message);
+        onChanged?.(); // today's status moved on since the page loaded
+      }
     }
   };
 
@@ -108,7 +139,7 @@ const FaceAttendanceSection = ({ status, onChanged }) => {
             {blocker ? (
               <Alert severity="info">{blocker}</Alert>
             ) : (
-              <FaceCapture onStart={start} onComplete={complete} startLabel="Mark attendance" />
+              <FaceCapture onStart={start} onComplete={complete} actions={PUNCH_ACTIONS} />
             )}
           </CardContent>
         </Card>
@@ -118,7 +149,7 @@ const FaceAttendanceSection = ({ status, onChanged }) => {
         <Stack spacing={2}>
           {result && (
             <Alert severity="success" icon={<CheckIcon fontSize="inherit" />}>
-              <AlertTitle>{result.punchType === 'IN' ? 'Checked in' : 'Checked out'}</AlertTitle>
+              <AlertTitle>{result.punchType === 'IN' ? 'Check In successful' : 'Check Out successful'}</AlertTitle>
               <Typography variant="body2">
                 {result.employee?.name} ({result.employee?.code}) · {formatDateTime(result.time)}
               </Typography>

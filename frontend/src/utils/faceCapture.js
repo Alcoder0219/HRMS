@@ -125,6 +125,28 @@ export const locationErrorMessage = (error) => {
   }
 };
 
+/** Check In / Check Out on the Face Attendance page. */
+export const PUNCH_ACTION_LABELS = { IN: 'Check In', OUT: 'Check Out' };
+
+/** Server codes for a chosen action that does not fit the day. */
+export const PUNCH_TYPE_REFUSALS = ['ALREADY_CHECKED_IN', 'ALREADY_CHECKED_OUT', 'NOT_CHECKED_IN'];
+
+/**
+ * Whether the chosen action fits today, from the status the page holds
+ * (`today` from the status endpoint): the message to show, or null. Saves a
+ * face capture that could only be refused; the server checks again, and its
+ * answer is the one that counts.
+ */
+export const punchTypeMessage = (today, punchType) => {
+  if (!today) return null;
+  if (punchType === 'IN' && today.checkedIn) return 'You have already checked in.';
+  if (punchType === 'OUT') {
+    if (!today.checkedIn) return 'Please check in first.';
+    if (today.checkedOut) return 'You have already checked out.';
+  }
+  return null;
+};
+
 /** A rejected API call as a sentence. */
 export const faceErrorMessage = (rejection) => {
   if (!rejection) return 'Something went wrong. Please try again.';
@@ -223,6 +245,9 @@ export const FAILURE_REASONS = {
   DAY_LOCKED: 'Day locked',
   DAY_CORRECTED: 'Day corrected by HR',
   DUPLICATE_PUNCH: 'Duplicate punch',
+  ALREADY_CHECKED_IN: 'Already checked in',
+  ALREADY_CHECKED_OUT: 'Already checked out',
+  NOT_CHECKED_IN: 'Check Out before Check In',
   KIOSK_UNAUTHORISED: 'Kiosk not registered',
   KIOSK_INACTIVE: 'Kiosk inactive',
   ERROR: 'Unexpected error',
