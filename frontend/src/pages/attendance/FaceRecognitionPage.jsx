@@ -31,7 +31,7 @@ import FaceLogSection from './face/FaceLogSection.jsx';
  */
 
 const SECTIONS = [
-  { key: 'attendance', label: 'Face Attendance', need: 'create' },
+  { key: 'attendance', label: 'Face Attendance', need: 'read' },
   { key: 'registration', label: 'Employee Face Registration', need: 'create' },
   { key: 'approvals', label: 'Registration Approvals', need: 'admin' },
   { key: 'registered', label: 'Registered Employees', need: 'admin' },

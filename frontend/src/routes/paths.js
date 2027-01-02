@@ -59,6 +59,8 @@ export const PATHS = {
   attendanceHistory: '/attendance/history',
   faceAttendance: '/attendance/face',
   faceAttendanceSection: '/attendance/face/:section',
+  // The punch tab of the face page, linked from the sidebar as Attendance Punch.
+  attendancePunch: '/attendance/face/attendance',
 
   leave: '/leave',
   leaveTypes: '/leave/types',

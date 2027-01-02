@@ -862,4 +862,44 @@ describe('face recognition attendance', { skip: !reachable && 'MongoDB is not re
       env.face.templateKey = original;
     }
   });
+
+  /* ------------------------------------------------ punch permission -- */
+
+  test('38. marking one\'s own face attendance needs only attendance:read; registering still needs create', async () => {
+    const { loadRoleCache } = await import('../services/auth/roleCache.service.js');
+    const employeeRole = await models.Role.findOne({ code: 'EMPLOYEE' }).lean();
+    const accounts = await models.User.create({
+      firstName: 'Test', lastName: 'accounts', email: 'accounts@face.test', password: 'Passw0rd!Passw0rd', role: 'ACCOUNTS', status: 'ACTIVE', isEmailVerified: true,
+    });
+    tokens.accounts = signAccessToken({ userId: accounts._id, tenantId: null, role: 'ACCOUNTS' });
+    try {
+      // As in production: the Employee role holds attendance:read only.
+      await models.Role.updateOne(
+        { code: 'EMPLOYEE' },
+        { $set: { permissions: employeeRole.permissions.map((grant) => (grant.resource === 'attendance' ? { ...grant, actions: ['read'] } : grant)) } },
+      );
+      await loadRoleCache();
+
+      // Clear Asha's duplicate window from earlier tests.
+      await models.Attendance.updateMany({ employeeId: people.asha._id }, [{ $set: { punches: { $map: { input: '$punches', in: { $mergeObjects: ['$$this', { time: { $subtract: ['$$this.time', 3_600_000] } }] } } } } }]);
+      await models.FaceProfile.updateOne({ employeeId: people.asha._id }, { $set: { lastPunchAt: new Date(Date.now() - 3_600_000) } });
+
+      const punch = await mobilePunch('asha', 'asha', gps(north(OIL, 30)));
+      assert.equal(punch.status, 201, JSON.stringify(punch.body));
+
+      // Registering is unchanged: it still needs attendance:create.
+      const registerChallenge = await call('asha', '/attendance/face/challenge', { method: 'POST', body: { purpose: 'REGISTER' } });
+      assert.equal(registerChallenge.status, 403);
+      const register = await call('asha', '/attendance/face/register', { method: 'POST', body: { employeeCode: 'EMP001', consent: true, challengeId: 'x', frames: [] } });
+      assert.equal(register.status, 403);
+
+      // A manager (read, approve -- no create) can start a punch too.
+      assert.equal((await call('manager', '/attendance/face/challenge', { method: 'POST', body: { purpose: 'ATTEND' } })).status, 200);
+      // A role with no attendance access at all still cannot.
+      assert.equal((await call('accounts', '/attendance/face/challenge', { method: 'POST', body: { purpose: 'ATTEND' } })).status, 403);
+    } finally {
+      await models.Role.updateOne({ code: 'EMPLOYEE' }, { $set: { permissions: employeeRole.permissions } });
+      await loadRoleCache();
+    }
+  });
 });

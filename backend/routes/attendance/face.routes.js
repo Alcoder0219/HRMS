@@ -13,8 +13,8 @@ const router = Router();
  * Face recognition attendance: /attendance/face/...
  *
  * Mounted inside the attendance router, so RESOURCES.ATTENDANCE is bound and
- * the session is required. Employees need attendance:create to register and
- * punch -- the same grant the existing web punch uses.
+ * the session is required. Registering one's own face needs attendance:create;
+ * marking one's own face attendance needs attendance:read (see below).
  *
  * Administration (approvals, assisted registration, kiosks, failure logs)
  * requires BOTH attendance:approve and attendance:update: HR and company
@@ -25,8 +25,18 @@ const admin = [requirePermission(ACTIONS.APPROVE), requirePermission(ACTIONS.UPD
 
 /* ------------------------------------------------------------ employee -- */
 
+/**
+ * Marking one's own face attendance needs only attendance:read, so every role
+ * that can see attendance can punch from the Attendance Punch menu. The punch
+ * is always for the caller's own linked employee -- the body cannot name
+ * anyone -- so it grants nothing over other people's records. Registering a
+ * face stays on attendance:create.
+ */
+const challengePermission = (req, res, next) =>
+  requirePermission(req.body?.purpose === 'REGISTER' ? ACTIONS.CREATE : ACTIONS.READ)(req, res, next);
+
 router.get('/me', requirePermission(ACTIONS.READ), controller.myStatus);
-router.post('/challenge', requirePermission(ACTIONS.CREATE), validate(schemas.challengeSchema), controller.challenge);
+router.post('/challenge', challengePermission, validate(schemas.challengeSchema), controller.challenge);
 router.post(
   '/register',
   requirePermission(ACTIONS.CREATE),
@@ -34,7 +44,7 @@ router.post(
   validate(schemas.selfRegisterSchema),
   controller.selfRegister,
 );
-router.post('/punch', requirePermission(ACTIONS.CREATE), faceCaptureLimiter, validate(schemas.mobilePunchSchema), controller.punch);
+router.post('/punch', requirePermission(ACTIONS.READ), faceCaptureLimiter, validate(schemas.mobilePunchSchema), controller.punch);
 
 // Own history for a self-service role; wider roles see their scope and units.
 router.get('/history', requirePermission(ACTIONS.READ), validate(schemas.listAttemptsSchema), controller.history);
