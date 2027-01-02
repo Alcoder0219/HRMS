@@ -117,6 +117,39 @@ describe('face template encryption', () => {
     bytes[5] ^= 0xff;
     assert.throws(() => crypto.openEmbeddings({ ...sealed, data: bytes.toString('base64') }));
   });
+
+  test('the template key: base64 or hex, 32 bytes; anything else is refused with a reason and no value', async () => {
+    const nodeCrypto = await import('node:crypto');
+    const bytes = nodeCrypto.randomBytes(32);
+    for (const good of [bytes.toString('base64'), `${bytes.toString('base64')}\n`, `"${bytes.toString('base64')}"`, bytes.toString('base64url'), bytes.toString('hex'), bytes.toString('hex').toUpperCase()]) {
+      assert.ok(crypto.parseTemplateKey(good).key?.equals(bytes), `accepted: ${good.length} chars`);
+    }
+    const passphrase = 'Amsons-Face-Template-Key-2027-xx';
+    for (const bad of ['', '   ', passphrase, nodeCrypto.randomBytes(16).toString('base64'), nodeCrypto.randomBytes(48).toString('base64'), nodeCrypto.randomBytes(31).toString('hex')]) {
+      const { key, error } = crypto.parseTemplateKey(bad);
+      assert.equal(key, undefined);
+      assert.match(error, /FACE_TEMPLATE_KEY/);
+    }
+    assert.ok(!crypto.parseTemplateKey(passphrase).error.includes('Amsons'), 'the reason never quotes the key');
+  });
+
+  test('a configured but unusable key makes the module unavailable and sealing a 503, not a crash', async () => {
+    const engine = (await import('../services/face/faceEngine.service.js')).default;
+    const original = env.face.templateKey;
+    try {
+      env.face.templateKey = 'Amsons-Face-Template-Key-2027-xx';
+      const state = engine.availability();
+      assert.equal(state.available, false);
+      assert.match(state.reason, /invalid template key/);
+      assert.throws(() => engine.assertAvailable(), (error) => error.statusCode === 503 && error.code === 'FACE_UNAVAILABLE');
+      assert.throws(() => crypto.sealEmbeddings([[1, 0, 0]]), (error) => error.statusCode === 503 && error.code === 'FACE_UNAVAILABLE');
+
+      env.face.templateKey = (await import('node:crypto')).randomBytes(32).toString('hex');
+      assert.equal(crypto.openEmbeddings(crypto.sealEmbeddings([[1, 0, 0]])).length, 1);
+    } finally {
+      env.face.templateKey = original;
+    }
+  });
 });
 
 const modelsInstalled = Object.values(FACE_MODELS).every((model) => fs.existsSync(path.join(env.face.modelsDir, model.file)));
@@ -142,6 +175,13 @@ describe('face models (real ONNX, CPU)', { skip: !modelsInstalled && 'models not
     assert.ok(close(Math.hypot(...vector), 1, 1e-4));
     const live = await engine.livenessScore(image, face);
     assert.ok(live >= 0 && live <= 1);
+
+    // The registration's last steps on a real decoded frame: the review photo
+    // is a JPEG, and it and the template seal.
+    const photo = engine.reviewPhoto(image, face);
+    assert.ok(Buffer.isBuffer(photo) && photo[0] === 0xff && photo[1] === 0xd8, 'a JPEG');
+    assert.ok(crypto.open(crypto.seal(photo)).equals(photo));
+    assert.equal(crypto.openEmbeddings(crypto.sealEmbeddings([vector, vector]))[0].length, 128);
   });
 
   test('frames that are not reasonable JPEGs are refused before decoding', async () => {

@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 
 import env from '../../config/env.js';
+import logger from '../../config/logger.js';
 import ApiError from '../../utils/ApiError.js';
 import Employee from '../../models/employee/employee.model.js';
 import FaceProfile from '../../models/face/faceProfile.model.js';
@@ -78,6 +79,9 @@ const register = async ({ employee, consent, challengeId, frames, mode }, req) =
   const self = mode === FACE_ENROLMENT_MODE.SELF;
   const attempt = { tenantId, kind: FACE_ATTEMPT_KIND.REGISTRATION, userId: req.user.id, employeeId: employee._id };
   let scores = null;
+  // Which step an unexpected failure happened in, for the log. Nothing about
+  // the face itself is ever logged.
+  let stage = 'eligibility';
 
   try {
     if (!WORKING_STATUSES.includes(employee.status)) {
@@ -90,22 +94,31 @@ const register = async ({ employee, consent, challengeId, frames, mode }, req) =
     const existing = await FaceProfile.findOne({ tenantId, employeeId: employee._id }).lean();
     assertCanRegister(existing, { self });
 
+    stage = 'challenge';
     const challenge = await verification.consumeChallenge({ challengeId, subject: `user:${req.user.id}`, purpose: 'REGISTER' });
+    stage = 'capture';
     const capture = await verification.evaluateCapture(challenge, frames);
     scores = { liveness: capture.livenessScore, faces: 1 };
 
+    stage = 'duplicate-check';
     await assertFaceNotRegisteredElsewhere(tenantId, employee._id, capture.probe);
 
-    const now = new Date();
+    stage = 'encrypt-template';
     const embeddings = capture.embeddings.slice(0, MAX_TEMPLATES);
+    const template = sealEmbeddings(embeddings);
+    stage = 'review-photo';
+    const reviewPhoto = seal(engine.reviewPhoto(capture.reviewFrame.image, capture.reviewFrame.face));
+
+    stage = 'save';
+    const now = new Date();
     const profile = await FaceProfile.findOneAndUpdate(
       { tenantId, employeeId: employee._id },
       {
         $set: {
           status: STATUS.PENDING_APPROVAL,
           reRegistrationRequested: false,
-          template: sealEmbeddings(embeddings),
-          reviewPhoto: seal(engine.reviewPhoto(capture.reviewFrame.image, capture.reviewFrame.face)),
+          template,
+          reviewPhoto,
           templateCount: embeddings.length,
           modelVersion: TEMPLATE_MODEL_VERSION,
           quality: {
@@ -127,6 +140,7 @@ const register = async ({ employee, consent, challengeId, frames, mode }, req) =
       { upsert: true, new: true, setDefaultsOnInsert: true },
     ).lean();
 
+    stage = 'audit';
     await recordAttempt({ ...attempt, outcome: FACE_ATTEMPT_OUTCOME.SUCCESS, scores }, req);
     await recordAudit({
       req,
@@ -140,12 +154,22 @@ const register = async ({ employee, consent, challengeId, frames, mode }, req) =
     return { id: String(profile._id), status: profile.status, submittedAt: profile.submittedAt };
   } catch (error) {
     const known = error instanceof FaceError || error?.code === FACE_FAILURE.UNAVAILABLE;
+    if (!known && !(error instanceof ApiError && error.statusCode < 500)) {
+      logger.error('Face registration failed unexpectedly', {
+        stage,
+        mode,
+        requestId: req.id,
+        userId: req.user.id,
+        employeeId: String(employee._id),
+        error: `${error?.name ?? 'Error'}: ${error?.message ?? 'unknown'}`,
+      });
+    }
     await recordAttempt(
       {
         ...attempt,
         outcome: FACE_ATTEMPT_OUTCOME.FAILED,
         reason: known ? error.code : FACE_FAILURE.ERROR,
-        message: known ? error.message : 'Unexpected error',
+        message: known ? error.message : `Unexpected error (stage: ${stage})`,
         scores: { ...(scores ?? {}), ...(error.scores ?? {}) },
       },
       req,

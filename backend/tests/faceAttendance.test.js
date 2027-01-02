@@ -47,6 +47,7 @@ const { default: app } = reachable ? await import('../app.js') : { default: null
 const models = reachable ? await import('../models/index.js') : {};
 const { signAccessToken } = await import('../helpers/token.helper.js');
 const { default: engine } = await import('../services/face/faceEngine.service.js');
+const { default: env } = await import('../config/env.js');
 
 /* ------------------------------------------------------ engine stand-in -- */
 
@@ -831,5 +832,34 @@ describe('face recognition attendance', { skip: !reachable && 'MongoDB is not re
     await ingestBiometric({ deviceId: 'K40', punches: [{ employeeCode: 'EMP010', timestamp: bioAt.toISOString() }] }, { user: { id: users.admin._id, tenantId: null } });
     const dup = await ingestFacePunch({ employee: day.toObject(), time: new Date(bioAt.getTime() + 60_000), deviceId: 'FACE-MOBILE', face }, req);
     assert.equal(dup.outcome, 'DUPLICATE');
+  });
+
+  /* ------------------------------------------------- configuration -- */
+
+  test('37. a misconfigured template key answers 503 with a reason, never a bare 500', async () => {
+    const original = env.face.templateKey;
+    const newcomer = await models.Employee.create({ employeeCode: 'EMP020', firstName: 'Neema', lastName: 'Test', joiningDate: new Date('2025-01-01'), unitId: units.oil._id, status: 'ACTIVE' });
+    try {
+      // What production did: the key was set, so the challenge succeeded, but
+      // it did not decode to 32 bytes -- and the registration died with a 500.
+      env.face.templateKey = 'Amsons-Face-Template-Key-2027-xx';
+      const broken = await assisted('hr', newcomer, 'stranger');
+      assert.equal(broken.status, 503, JSON.stringify(broken.body));
+      assert.equal(broken.body.code, 'FACE_UNAVAILABLE');
+      assert.ok(!JSON.stringify(broken.body).includes('Amsons-Face'), 'the key never appears in a response');
+      assert.equal(await models.FaceProfile.countDocuments({ employeeId: newcomer._id }), 0, 'nothing half-saved');
+      const logged = await models.FaceAttempt.findOne({ employeeId: newcomer._id, kind: 'REGISTRATION' }).sort({ createdAt: -1 }).lean();
+      assert.equal(logged.reason, 'FACE_UNAVAILABLE');
+
+      // Once the key is corrected the same employee registers normally. (Hex
+      // keys are covered in faceEngine.test.js: this suite's existing
+      // templates are sealed with its own key, which must never change.)
+      env.face.templateKey = original;
+      const ok = await assisted('hr', newcomer, 'stranger');
+      assert.equal(ok.status, 201, JSON.stringify(ok.body));
+      assert.equal((await profileOf(newcomer)).status, 'PENDING_APPROVAL');
+    } finally {
+      env.face.templateKey = original;
+    }
   });
 });

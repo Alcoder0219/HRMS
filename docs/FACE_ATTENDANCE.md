@@ -122,8 +122,14 @@ Only `FACE_TEMPLATE_KEY` is required. **In production the module reports "unavai
 
 ```bash
 # generate once; store in Secret Manager; never change it (templates become unreadable)
-node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"   # 44 characters
+# or
+openssl rand -hex 32                                                           # 64 characters
 ```
+
+The key must be exactly 32 random bytes, written as base64 or hex. Anything else (a passphrase, a different length) is refused: the module reports unavailable (503 `FACE_UNAVAILABLE`) and the log says `Face template key is invalid`, with the length found and never the value.
+
+**Troubleshooting a failed registration.** Every failure is listed under *Failed Verification Logs*. An unexpected one reads `Unexpected error (stage: …)`, and the backend log has a matching `Face registration failed unexpectedly` line with the stage and request ID. If the liveness score is filled in, detection, liveness and the models all worked, and the fault came after them.
 
 Optional tuning (defaults shown), documented in `backend/.env.example`:
 
