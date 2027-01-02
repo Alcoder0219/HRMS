@@ -23,6 +23,8 @@ gcp-*.json
 # also carry Windows/macOS native builds of bcrypt into a Linux container.
 node_modules
 npm-debug.log*
+# Face models are fetched and hash-checked inside the build, not copied in.
+face-models
 yarn-error.log*
 
 # ------------------------------------------------------- runtime data (PII)

@@ -20,6 +20,7 @@ import RuleIcon from '@mui/icons-material/RuleOutlined';
 import EditCalendarIcon from '@mui/icons-material/EditCalendarOutlined';
 import MoreTimeIcon from '@mui/icons-material/MoreTimeOutlined';
 import FingerprintIcon from '@mui/icons-material/FingerprintOutlined';
+import FaceIcon from '@mui/icons-material/FaceRetouchingNaturalOutlined';
 import AssessmentIcon from '@mui/icons-material/AssessmentOutlined';
 import BeachIcon from '@mui/icons-material/BeachAccessOutlined';
 import CategoryIcon from '@mui/icons-material/CategoryOutlined';
@@ -136,6 +137,9 @@ export const NAV_GROUPS = [
       // other approval-grade attendance actions rather than with self-service.
       live({ label: 'Biometric Import', to: PATHS.attendanceBiometric, icon: FingerprintIcon, resource: RESOURCES.ATTENDANCE, action: ACTIONS.APPROVE }),
       live({ label: 'Attendance History', to: PATHS.attendanceHistory, icon: HistoryIcon, resource: RESOURCES.ATTENDANCE, action: ACTIONS.READ }),
+      // Face recognition attendance: its eight sections are tabs inside the page,
+      // each shown only to those allowed to use it.
+      live({ label: 'Face Recognition', to: PATHS.faceAttendance, icon: FaceIcon, resource: RESOURCES.ATTENDANCE, action: ACTIONS.READ }),
       // Kept in the map, kept out of the menu. `hidden` suppresses the sidebar
       // entry and nothing else: the route, the page, the API and the permission
       // are untouched, so /attendance/policy, /attendance/regularization and

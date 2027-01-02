@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { ATTENDANCE_STATUS, ATTENDANCE_SOURCE } from '../../utils/constants.js';
+import { ATTENDANCE_STATUS, ATTENDANCE_SOURCE, FACE_DEVICE_TYPE } from '../../utils/constants.js';
 
 const { Schema, model } = mongoose;
 
@@ -14,6 +14,23 @@ const locationSchema = new Schema(
     withinGeofence: { type: Boolean, default: null },
     distanceMetres: { type: Number, default: null },
     siteName: { type: String, default: null },
+  },
+  { _id: false },
+);
+
+/**
+ * How a FACE punch was verified. Present only on FACE punches -- every other
+ * punch leaves it unset -- and holds scores and references, never an image or
+ * a face template.
+ */
+const faceVerificationSchema = new Schema(
+  {
+    deviceType: { type: String, enum: Object.values(FACE_DEVICE_TYPE), required: true },
+    unitId: { type: Schema.Types.ObjectId, ref: 'Unit', default: null },
+    kioskId: { type: Schema.Types.ObjectId, ref: 'FaceKiosk', default: null },
+    attemptId: { type: Schema.Types.ObjectId, ref: 'FaceAttempt', default: null },
+    matchScore: { type: Number, default: null },
+    livenessScore: { type: Number, default: null },
   },
   { _id: false },
 );
@@ -34,6 +51,7 @@ const punchSchema = new Schema(
     ip: { type: String, default: null },
     recordedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     note: { type: String, trim: true, maxlength: 250, default: null },
+    face: { type: faceVerificationSchema, default: undefined },
   },
   { _id: true },
 );

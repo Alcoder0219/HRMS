@@ -36,6 +36,11 @@ export { default as CompOff } from './attendance/compOff.model.js';
 export { default as BiometricEvent } from './attendance/biometricEvent.model.js';
 export { default as BiometricSyncLog } from './attendance/biometricSyncLog.model.js';
 
+export { default as FaceProfile } from './face/faceProfile.model.js';
+export { default as FaceKiosk } from './face/faceKiosk.model.js';
+export { default as FaceChallenge } from './face/faceChallenge.model.js';
+export { default as FaceAttempt } from './face/faceAttempt.model.js';
+
 /**
  * Registered here as much as anywhere: `compOff.leaveRequestId` has carried a
  * `ref: 'LeaveRequest'` since the attendance module was built, pointing at a

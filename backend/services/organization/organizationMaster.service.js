@@ -99,6 +99,12 @@ export const MASTERS = {
       nssfEmployerCode: upper,
       nhifEmployerCode: upper,
       wcfEmployerCode: upper,
+      // Face Attendance Location Settings.
+      faceAttendanceEnabled: boolean,
+      faceLocationName: text,
+      faceLatitude: number,
+      faceLongitude: number,
+      faceRadiusMetres: number,
       isActive: boolean,
     },
     references: [

@@ -24,6 +24,23 @@ COPY package.json package-lock.json ./
 # between a tested build and a deployed one.
 RUN npm ci --omit=dev && npm cache clean --force
 
+# Face recognition runs on onnxruntime-web's WebAssembly build (no native
+# module, so Alpine stays). The package ships browser, WebGL and WebGPU
+# variants too -- ~140 MB -- of which Node uses four files. The version is
+# pinned exactly in package.json, so these names cannot drift under a build.
+RUN find node_modules/onnxruntime-web/dist -type f \
+      ! -name 'ort.node.min.mjs' ! -name 'ort.node.min.js' \
+      ! -name 'ort-wasm-simd-threaded.wasm' ! -name 'ort-wasm-simd-threaded.mjs' \
+      -delete
+
+# The face models (~42 MB), fetched once at build time and checked against the
+# SHA-256 pinned in services/face/faceModels.js -- a wrong hash fails the build.
+# Only these two files are copied first, so this layer is cached until the
+# pinned models change. Cloud Run never downloads anything at runtime.
+COPY services/face/faceModels.js ./services/face/faceModels.js
+COPY scripts/fetchFaceModels.js ./scripts/fetchFaceModels.js
+RUN node scripts/fetchFaceModels.js
+
 # -------------------------------------------------------------------- runtime
 FROM node:22-alpine AS runtime
 
@@ -60,6 +77,7 @@ RUN mkdir -p /app/data/attachments /app/data/uploads \
  && chown -R node:node /app
 
 COPY --chown=node:node --from=deps /app/node_modules ./node_modules
+COPY --chown=node:node --from=deps /app/face-models ./face-models
 COPY --chown=node:node . .
 
 USER node

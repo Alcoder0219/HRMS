@@ -1,0 +1,182 @@
+# Face recognition attendance
+
+An **additional** way to mark attendance: by face, from an employee's phone (with GPS geofencing) or from a kiosk fixed at a unit. It writes ordinary punches into the existing attendance records, so late marks, overtime, locked days, regularisation and reports work exactly as they do for biometric punches. The biometric (ADMS) path is untouched.
+
+> **Status:** built and tested locally (unit, integration and browser tests, with the real models). **Not production-ready** until recognition, liveness, location and kiosk flows have been tried on real phones and a real kiosk at a unit (see [§8](#8-before-go-live)).
+
+---
+
+## 1. Where it lives
+
+| | |
+|---|---|
+| Menu | **Attendance → Face Recognition** (`/attendance/face/:section`) |
+| Kiosk page | `/face-kiosk` (public; the device authenticates, nobody signs in) |
+| Unit location | **Organization → Units → Edit → Face Attendance Location Settings**, or the *Unit Location Configuration* tab |
+| API | `/api/v1/attendance/face/*` (signed-in users), `/api/v1/face-kiosk/*` (kiosk devices) |
+
+Sections and who sees them:
+
+| Section | Who |
+|---|---|
+| Face Attendance, Employee Face Registration (own face) | anyone with attendance self-service (`attendance:create`) |
+| Registration Approvals, Registered Employees, Kiosk Management, Failed Verification Logs, HR-assisted registration | HR / company admin (`attendance:approve` **and** `attendance:update`). Line managers do not handle biometric data. |
+| Unit Location Configuration | as above, and editing needs `organization:update` |
+| Face Attendance History | admins see their units; employees see their own |
+
+Unit-wise access control applies everywhere: an HR user limited to some units only sees, registers, approves and audits employees and kiosks of those units.
+
+## 2. How it works
+
+```
+phone / kiosk browser                      hrms-backend (Cloud Run, same service)
+─────────────────────                      ──────────────────────────────────────
+1. ask for a challenge  ───────────────▶   random steps: CENTER, LEFT/RIGHT (random order), CENTER
+                                            stored single-use, expires in 90 s, bound to user or kiosk
+2. camera: 10 JPEG frames, following
+   the on-screen prompts (≈ 8 s)
+   + GPS fix (phone only)  ─────────────▶  3. per frame: YuNet face detection (exactly one face)
+                                            4. head-turn check: yaw must move ≥ 0.12 each way
+                                            5. passive anti-spoofing (MiniFASNet V2 + V1SE)
+                                            6. same person throughout (embeddings ≥ 0.5)
+                                            7. SFace 128-d embedding → compare with the approved,
+                                               encrypted template
+                                            8. phone: geofence (Haversine) against the unit
+                                            9. IN if first punch of the shift day, else OUT
+                                           10. existing attendance pipeline (shift day, hold rules,
+                                               recompute) — source FACE, device MOBILE/KIOSK
+```
+
+Frames are processed in memory and discarded. Nothing is sent to a third party.
+
+### Engine
+
+All open models, run on CPU inside the existing backend with `onnxruntime-web` (WebAssembly; works on the Alpine image, no GPU, no native build):
+
+| Model | Job | Size |
+|---|---|---|
+| YuNet 2023mar (OpenCV Zoo) | face detection + 5 landmarks | 0.2 MB |
+| SFace 2021dec (OpenCV Zoo) | face embedding (recognition) | 37 MB |
+| MiniFASNet V2 / V1SE (Silent-Face) | passive anti-spoofing | 2 × 1.8 MB |
+
+Measured locally: detection 66–120 ms/frame, embedding 67–85 ms, anti-spoofing ~7 ms; one capture ≈ 1.5 s of server CPU. The models load on the first face request and add ≈ 270 MB RSS. Inference is serialised per instance.
+
+Models are **not in git**. The Docker build downloads them from pinned URLs and verifies each SHA-256 (`scripts/fetchFaceModels.js`, list in `services/face/faceModels.js`). A wrong hash fails the build. Locally: `npm run face:models`.
+
+### Liveness — what it does and does not stop
+
+| Attack | Defence |
+|---|---|
+| Printed photo, photo on a phone screen | cannot follow the random head-turn order; passive anti-spoofing |
+| Pre-recorded video | challenge order is random per attempt and expires in 90 s; anti-spoofing on screen replay |
+| Reusing a captured request | challenge is single-use and bound to the user/kiosk |
+| Swapping faces mid-capture | opening and closing frames must be the same person |
+| Two people in frame | refused (`MULTIPLE_FACES`) |
+
+Verified in the browser test: a still photo in front of the camera was refused at registration and at the kiosk ("we could not see you turn your head…") and logged.
+
+**Limits.** This is not a certified (ISO 30107-3) presentation-attack detector. A good 3D mask or a real-time deepfake injected as a virtual camera is outside what a browser can prevent. The thresholds were tuned on sample photos only; one genuine photo scored 0.65 on passive liveness against the 0.8 threshold, so real-device tuning is required.
+
+### Location (phone)
+
+- The unit must have face attendance **enabled** and a location picked on the map; otherwise attendance is refused (`UNIT_NOT_CONFIGURED`), never silently accepted.
+- Eligible units: the employee's own unit plus any units assigned to their linked user account (`User.unitIds`). Enforced on the server.
+- The fix must be fresh (≤ 120 s), precise (accuracy ≤ 100 m) and inside the unit radius (default 100 m, 20–5000 m).
+- Fixes reporting an accuracy under 1 m, or a timestamp in the future, are refused as suspicious. Browsers do **not** expose mock-location flags, so a rooted phone with a spoofing app cannot be reliably detected; the kiosk is the stronger option where this matters.
+- Location is read once per attempt. There is no background tracking.
+
+### Kiosk
+
+1. HR registers a kiosk (name + unit) under **Kiosk Management** and gets a one-time activation code (8 characters, 24 h, shown once).
+2. On the device, open `/face-kiosk`, enter the device code and activation code. The device receives a 32-byte secret kept in its browser storage; the server stores only its hash.
+3. Employees press **Mark attendance** and follow the prompts. Matching is 1:N across approved faces; the best match must beat the runner-up by a margin, and the employee must belong to the kiosk's unit.
+4. HR can deactivate, reactivate, issue a new code (which logs the device out) or revoke permanently, and view each kiosk's activity.
+
+Kiosk endpoints are rate-limited per IP (60/min) and activation to 10 failures per 15 min.
+
+## 3. Registration and approval
+
+- **Self:** the employee enters their own Employee ID (must match the linked record), accepts the consent text and completes the capture. Accounts without a linked, working (probation/active/notice) employee cannot register.
+- **HR-assisted:** HR picks the employee, confirms consent was given, and captures.
+- Every registration starts as **Pending approval**. HR sees a small review photo (encrypted, deleted on approval or rejection) and can approve, reject, suspend, reactivate, request re-registration or delete. Nobody can approve a registration they enrolled themselves.
+- A face already registered to another employee is refused (`DUPLICATE_FACE`).
+
+## 4. Privacy and data
+
+| Data | Stored | Lifetime |
+|---|---|---|
+| Face template (up to 4 embeddings, numbers only) | AES-256-GCM encrypted, `faceprofiles.template`, excluded from queries by default | until HR deletes the registration |
+| Review photo (one small JPEG) | encrypted, `faceprofiles.reviewPhoto` | deleted on approval/rejection |
+| Camera frames | never stored | request only |
+| Punch verification metadata (scores, unit, kiosk, distance) | on the attendance punch | as attendance |
+| Failed attempts (reason, scores, no image, no template) | `faceattempts` | TTL, 180 days |
+| Consent (time, version, IP) | on the profile, with a change history | with the profile |
+
+Deleting a registration removes the template from the live database immediately; it remains in database backups until they expire. The consent text (`frontend/src/utils/faceCapture.js`) should be reviewed against the Tanzania Personal Data Protection Act 2022 before go-live.
+
+Recommended follow-up: a scheduled purge of registrations belonging to employees who have left (not built yet).
+
+## 5. Configuration
+
+Only `FACE_TEMPLATE_KEY` is required. **In production the module reports "unavailable" (HTTP 503) until it is set**, so deploying the code alone turns nothing on.
+
+```bash
+# generate once; store in Secret Manager; never change it (templates become unreadable)
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+```
+
+Optional tuning (defaults shown), documented in `backend/.env.example`:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FACE_ATTENDANCE_ENABLED` | `true` | master switch |
+| `FACE_MATCH_THRESHOLD` | `0.42` | SFace cosine similarity to accept (measured: same person 0.66–0.97, different ≤ 0.27) |
+| `FACE_KIOSK_MATCH_MARGIN` | `0.06` | kiosk best vs runner-up |
+| `FACE_LIVENESS_THRESHOLD` | `0.8` | average anti-spoofing score |
+| `FACE_DETECTION_THRESHOLD` | `0.75` | YuNet score |
+| `FACE_MIN_YAW_DELTA` | `0.12` | required head turn |
+| `FACE_MIN_FACE_PIXELS` | `90` | minimum face width |
+| `FACE_MAX_GPS_ACCURACY_METRES` | `100` | |
+| `FACE_MAX_LOCATION_AGE_SECONDS` | `120` | |
+| `FACE_DUPLICATE_WINDOW_MINUTES` | `2` | ignore repeat punches |
+| `FACE_CHALLENGE_TTL_SECONDS` | `90` | |
+| `FACE_FAILED_LOG_RETENTION_DAYS` | `180` | |
+| `FACE_CAPTURE_RATE_LIMIT_PER_MINUTE` | `30` | per IP |
+| `FACE_KIOSK_RATE_LIMIT_PER_MINUTE` | `60` | per IP |
+
+## 6. Deployment (each step needs approval)
+
+1. **Secret:** create `FACE_TEMPLATE_KEY` in Secret Manager and expose it to `hrms-backend` (`--update-secrets`, which merges; do not use `--set-env-vars`).
+2. **Indexes:** production has `autoIndex` off. Run once against production: `npm run migrate:face-attendance` (creates indexes on the four new collections with `createIndexes`; changes no existing data).
+3. **Build:** the normal backend Cloud Build. The Docker `deps` stage downloads and verifies the models and prunes unused ONNX Runtime files (dist 141 MB → 15 MB). The Docker build has not been run locally (no Docker on the dev machine); watch the first build.
+4. **Memory:** the service runs with 1 GiB. Face models add ≈ 270 MB once loaded. This should fit alongside normal load, but watch memory after go-live, especially during payroll exports; raise to 2 GiB if needed.
+5. **CORS:** the new `X-Face-Kiosk` header is already allowed in `config/cors.js`. No DNS, load balancer or SSL change is needed; the kiosk page is served from the same frontend URL.
+6. **Units:** enable face attendance and pick the location for each unit that will use it.
+
+Rollback: set `FACE_ATTENDANCE_ENABLED=false`. Existing attendance is unaffected either way.
+
+## 7. Database changes
+
+All additive:
+
+- `units`: `faceAttendanceEnabled`, `faceLocationName`, `faceLatitude`, `faceLongitude`, `faceRadiusMetres` (absent = disabled).
+- `attendances.punches[]`: optional `face` block; new source `FACE`.
+- New collections: `faceprofiles`, `facekiosks`, `facechallenges` (TTL), `faceattempts` (TTL on failures).
+
+No transactions are used (consistent with the rest of the app). Double-punch races are prevented by an atomic per-profile slot and single-use challenges.
+
+## 8. Before go-live
+
+- [ ] Register 5–10 staff on their own phones (Android and iPhone, different lighting); check approval flow.
+- [ ] Mobile punch inside, at the edge of and outside the radius; poor GPS indoors.
+- [ ] Kiosk at one unit for a week: false rejections, false matches, time per punch.
+- [ ] Spoof attempts: printed photo, photo and video on a phone, second person in frame.
+- [ ] Adjust `FACE_LIVENESS_THRESHOLD` / `FACE_MATCH_THRESHOLD` from the failed-log scores.
+- [ ] Confirm the MiniFASNet weights licence (upstream Silent-Face is Apache-2.0; the redistributed ONNX files are listed as unverified).
+- [ ] Legal review of the consent text.
+
+## 9. Tests
+
+- `backend/tests/faceAttendance.test.js` — 37 HTTP integration tests (engine mocked): registration rules, approvals, geofence, unit eligibility, IN/OUT, duplicates, locked days, challenge replay, kiosk lifecycle and 1:N matching, unit-scoped access, logs with no biometric data.
+- `backend/tests/faceEngine.test.js` — geometry, encryption and tamper detection, and a real-model smoke test (skipped when models are absent).
+- `frontend/tests/faceCapture.test.js` — capture timing and user-facing messages.

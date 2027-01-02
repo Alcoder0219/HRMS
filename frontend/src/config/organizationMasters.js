@@ -56,7 +56,61 @@ export const ORGANIZATION_MASTERS = {
       },
       { key: 'nhifEmployerCode', label: 'NHIF employer code', type: 'text', width: 4, maxLength: 40, uppercase: true },
       { key: 'wcfEmployerCode', label: 'WCF employer code', type: 'text', width: 4, maxLength: 40, uppercase: true },
+      // Face Attendance Location Settings. A face punch is accepted only inside
+      // the radius of this point; enabled without a point, the unit accepts none.
+      {
+        key: 'faceLocationSection',
+        label: 'Face Attendance Location Settings',
+        type: 'section',
+        width: 12,
+        virtual: true,
+        help: 'Employees can mark face attendance only within the attendance radius of this location.',
+      },
+      {
+        key: 'faceAttendanceEnabled',
+        label: 'Enable face attendance',
+        type: 'switch',
+        width: 12,
+      },
+      {
+        key: 'faceLocationPicker',
+        label: 'Map',
+        type: 'locationPicker',
+        width: 12,
+        virtual: true,
+        latitudeKey: 'faceLatitude',
+        longitudeKey: 'faceLongitude',
+        radiusKey: 'faceRadiusMetres',
+        nameKey: 'faceLocationName',
+      },
+      { key: 'faceLocationName', label: 'Unit location', type: 'text', width: 12, maxLength: 200 },
+      { key: 'faceLatitude', label: 'Latitude', type: 'number', width: 4, min: -90, max: 90, step: 'any', nullable: true },
+      { key: 'faceLongitude', label: 'Longitude', type: 'number', width: 4, min: -180, max: 180, step: 'any', nullable: true },
+      {
+        key: 'faceRadiusMetres',
+        label: 'Attendance radius (metres)',
+        type: 'number',
+        width: 4,
+        min: 20,
+        max: 5000,
+        default: 100,
+      },
     ],
+    /** Caught here as well as on the server, so the message lands on the field. */
+    validate: (form) => {
+      const blank = (value) => value === '' || value === null || value === undefined;
+      if (form.faceAttendanceEnabled && (blank(form.faceLatitude) || blank(form.faceLongitude))) {
+        return { faceLatitude: 'Pick the unit location on the map before enabling face attendance' };
+      }
+      if (blank(form.faceLatitude) !== blank(form.faceLongitude)) {
+        return { faceLongitude: 'Latitude and longitude must be given together' };
+      }
+      const radius = Number(form.faceRadiusMetres);
+      if (!blank(form.faceRadiusMetres) && (radius < 20 || radius > 5000)) {
+        return { faceRadiusMetres: 'Use 20 to 5000 metres' };
+      }
+      return null;
+    },
   },
 
   departments: {
@@ -172,7 +226,8 @@ export const emptyForm = (master) => {
   if (!config) return {};
 
   return Object.fromEntries(
-    config.fields.map((field) => {
+    config.fields.filter((field) => !field.virtual).map((field) => {
+      if (field.default !== undefined) return [field.key, field.default];
       if (field.type === 'switch') return [field.key, false];
       if (field.type === 'days') return [field.key, [0]];
       if (field.type === 'schedule') return [field.key, []];

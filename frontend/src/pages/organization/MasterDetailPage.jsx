@@ -226,7 +226,7 @@ const MasterDetailPage = ({ master }) => {
 
                 <Divider sx={{ my: 2 }} />
 
-                {config.fields.map((field) => (
+                {config.fields.filter((field) => !field.virtual).map((field) => (
                   <Stack
                     key={field.key}
                     direction="row"

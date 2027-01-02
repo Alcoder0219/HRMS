@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import Chip from '@mui/material/Chip';
+import CircularProgress from '@mui/material/CircularProgress';
+import Divider from '@mui/material/Divider';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import Grid from '@mui/material/Grid';
 import MenuItem from '@mui/material/MenuItem';
@@ -14,6 +16,9 @@ import DayScheduleEditor from './DayScheduleEditor.jsx';
 import organizationService from '@services/modules/organization.service.js';
 import { ORGANIZATION_MASTERS, emptyForm } from '@config/organizationMasters.js';
 import { getRowId } from '@utils/dataGrid.js';
+
+// The map (and Leaflet with it) loads only when a form that has one opens.
+const UnitLocationPicker = lazy(() => import('./UnitLocationPicker.jsx'));
 
 /**
  * Add and edit for every organization master.
@@ -48,13 +53,15 @@ const MasterFormDialog = ({ open, master, record = null, options = {}, onClose, 
     // references arrive as objects; the form needs their id.
     setForm(
       Object.fromEntries(
-        config.fields.map((field) => {
+        // `virtual` fields (headings, the map) hold no value of their own.
+        config.fields.filter((field) => !field.virtual).map((field) => {
           const value = record[field.key];
 
           if (field.type === 'switch') return [field.key, Boolean(value)];
           if (field.type === 'days') return [field.key, value ?? []];
           if (field.type === 'schedule') return [field.key, value ?? []];
           if (field.type === 'select') return [field.key, value ? getRowId(value) || String(value) : ''];
+          if (field.default !== undefined && (value === null || value === undefined)) return [field.key, field.default];
 
           return [field.key, value ?? ''];
         }),
@@ -91,6 +98,7 @@ const MasterFormDialog = ({ open, master, record = null, options = {}, onClose, 
     const result = {};
 
     config.fields.forEach((field) => {
+      if (field.virtual) return;
       const value = form[field.key];
 
       if (field.type === 'switch') {
@@ -115,7 +123,11 @@ const MasterFormDialog = ({ open, master, record = null, options = {}, onClose, 
       }
 
       if (field.type === 'number' || field.type === 'money') {
-        if (value === '' || value === null || value === undefined) return;
+        if (value === '' || value === null || value === undefined) {
+          // A nullable number is cleared by sending null; others are left as they were.
+          if (field.nullable) result[field.key] = null;
+          return;
+        }
         result[field.key] = Number(value);
         return;
       }
@@ -177,6 +189,43 @@ const MasterFormDialog = ({ open, master, record = null, options = {}, onClose, 
       error: Boolean(fieldErrors[field.key]),
       helperText: fieldErrors[field.key] ?? field.help,
     };
+
+    if (field.type === 'section') {
+      return (
+        <Stack spacing={0.5} sx={{ pt: 1 }}>
+          <Divider />
+          <Typography variant="subtitle2" sx={{ pt: 1 }}>
+            {field.label}
+          </Typography>
+          {field.help && (
+            <Typography variant="caption" color="text.secondary">
+              {field.help}
+            </Typography>
+          )}
+        </Stack>
+      );
+    }
+
+    if (field.type === 'locationPicker') {
+      return (
+        <Suspense fallback={<CircularProgress size={20} />}>
+          <UnitLocationPicker
+            latitude={form[field.latitudeKey]}
+            longitude={form[field.longitudeKey]}
+            radius={form[field.radiusKey]}
+            onChange={({ latitude, longitude, locationName }) => {
+              setForm((previous) => ({
+                ...previous,
+                [field.latitudeKey]: latitude,
+                [field.longitudeKey]: longitude,
+                ...(locationName && !String(previous[field.nameKey] ?? '').trim() ? { [field.nameKey]: locationName } : {}),
+              }));
+              setFieldErrors((previous) => ({ ...previous, [field.latitudeKey]: undefined, [field.longitudeKey]: undefined }));
+            }}
+          />
+        </Suspense>
+      );
+    }
 
     if (field.type === 'switch') {
       return (
@@ -278,7 +327,7 @@ const MasterFormDialog = ({ open, master, record = null, options = {}, onClose, 
         <TextField
           {...common}
           type="number"
-          slotProps={{ input: { inputProps: { min: field.min, max: field.max } } }}
+          slotProps={{ input: { inputProps: { min: field.min, max: field.max, step: field.step } } }}
         />
       );
     }
