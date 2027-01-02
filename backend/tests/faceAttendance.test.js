@@ -179,11 +179,16 @@ const assisted = async (who, employee, person, options = {}) => {
   });
 };
 
+/** The action the day calls for, read as the page reads it: Check Out once checked in. */
+const nextPunchType = async (who) => ((await call(who, '/attendance/face/me')).body.data?.today?.checkedIn ? 'OUT' : 'IN');
+
+/** `options.punchType` picks Check In / Check Out; by default, the one the day calls for. */
 const mobilePunch = async (who, person, location, options = {}) => {
   const c = await challenge(who);
+  const punchType = options.punchType ?? (await nextPunchType(who));
   return call(who, '/attendance/face/punch', {
     method: 'POST',
-    body: { challengeId: c.challengeId, frames: captureFor(c.steps, person, options), ...(location ? { location } : {}) },
+    body: { challengeId: c.challengeId, frames: captureFor(c.steps, person, options), punchType, ...(location ? { location } : {}) },
   });
 };
 
@@ -193,6 +198,12 @@ const approveFor = async (employee, who = 'hr') => {
   const profile = await profileOf(employee);
   const response = await call(who, `/attendance/face/registrations/${profile._id}/approve`, { method: 'POST', body: {} });
   assert.equal(response.status, 200, JSON.stringify(response.body));
+};
+
+/** A fresh attendance day for the person: no punches, no duplicate window. */
+const resetDay = async (employee) => {
+  await models.Attendance.deleteMany({ employeeId: employee._id });
+  await models.FaceProfile.updateOne({ employeeId: employee._id }, { $set: { lastPunchAt: null } });
 };
 
 /** Moves the person's last punch and gate back, as if `minutes` had passed. */
@@ -540,28 +551,37 @@ describe('face recognition attendance', { skip: !reachable && 'MongoDB is not re
   test('23b. a captured punch cannot be replayed with its spent challenge', async () => {
     await ageLastPunch(people.asha, 10);
     const c = await challenge('asha');
-    const body = { challengeId: c.challengeId, frames: captureFor(c.steps, 'asha'), location: gps(north(OIL, 30)) };
+    // Check Out, at the additional unit on her account.
+    const body = { challengeId: c.challengeId, frames: captureFor(c.steps, 'asha'), location: gps(north(CEMENT, 40)), punchType: 'OUT' };
     const first = await call('asha', '/attendance/face/punch', { method: 'POST', body });
     assert.equal(first.status, 201, JSON.stringify(first.body));
+    assert.equal(first.body.data.punchType, 'OUT');
+    assert.equal(first.body.data.unit.name, 'Camel Cement', 'attended at the additional unit on her account');
     await ageLastPunch(people.asha, 10);
     const replay = await call('asha', '/attendance/face/punch', { method: 'POST', body: { ...body, location: gps(north(OIL, 30)) } });
-    assert.equal(replay.status, 400);
-    assert.equal(replay.body.code, 'CHALLENGE_INVALID');
+    assert.equal(replay.status, 409, 'refused before the spent challenge is even looked at');
+    const replayIn = await call('asha', '/attendance/face/punch', { method: 'POST', body: { ...body, punchType: 'IN' } });
+    assert.equal(replayIn.status, 409);
+    await models.Attendance.updateOne({ employeeId: people.asha._id }, { $pop: { punches: 1 } });
+    const spent = await call('asha', '/attendance/face/punch', { method: 'POST', body: { ...body, location: gps(north(OIL, 30)) } });
+    assert.equal(spent.status, 400);
+    assert.equal(spent.body.code, 'CHALLENGE_INVALID');
   });
 
-  test('24. later punches are OUT (first in, last out) -- including at an additional unit', async () => {
-    await ageLastPunch(people.asha, 240);
-    const out = await mobilePunch('asha', 'asha', gps(north(CEMENT, 40)));
+  test('24. once checked in and out, another Check In or Check Out is refused; the day is first in, last out', async () => {
+    const out = await mobilePunch('asha', 'asha', gps(north(OIL, 10)), { punchType: 'OUT' });
     assert.equal(out.status, 201, JSON.stringify(out.body));
-    assert.equal(out.body.data.punchType, 'OUT');
-    assert.equal(out.body.data.unit.name, 'Camel Cement', 'attended at the additional unit on her account');
+    await ageLastPunch(people.asha, 240);
 
-    await ageLastPunch(people.asha, 30);
-    const again = await mobilePunch('asha', 'asha', gps(north(OIL, 10)));
-    assert.equal(again.body.data.punchType, 'OUT', 'not a blind toggle back to IN');
+    const again = await mobilePunch('asha', 'asha', gps(north(OIL, 10)), { punchType: 'OUT' });
+    assert.equal(again.status, 409);
+    assert.equal(again.body.code, 'ALREADY_CHECKED_OUT');
+    assert.equal(again.body.message, 'You have already checked out.');
+    const back = await mobilePunch('asha', 'asha', gps(north(OIL, 10)), { punchType: 'IN' });
+    assert.equal(back.body.code, 'ALREADY_CHECKED_IN', 'not a toggle back to IN');
 
     const day = await models.Attendance.findOne({ employeeId: people.asha._id }).lean();
-    assert.deepEqual(day.punches.map((punch) => punch.direction), ['IN', 'OUT', 'OUT', 'OUT']);
+    assert.deepEqual(day.punches.map((punch) => punch.direction), ['IN', 'OUT']);
     assert.ok(day.checkOutAt > day.checkInAt);
     assert.ok(day.workedMinutes > 0, 'worked time comes from the existing rules');
   });
@@ -883,9 +903,7 @@ describe('face recognition attendance', { skip: !reachable && 'MongoDB is not re
       );
       await loadRoleCache();
 
-      // Clear Asha's duplicate window from earlier tests.
-      await models.Attendance.updateMany({ employeeId: people.asha._id }, [{ $set: { punches: { $map: { input: '$punches', in: { $mergeObjects: ['$$this', { time: { $subtract: ['$$this.time', 3_600_000] } }] } } } } }]);
-      await models.FaceProfile.updateOne({ employeeId: people.asha._id }, { $set: { lastPunchAt: new Date(Date.now() - 3_600_000) } });
+      await resetDay(people.asha);
 
       const punch = await mobilePunch('asha', 'asha', gps(north(OIL, 30)));
       assert.equal(punch.status, 201, JSON.stringify(punch.body));
@@ -920,10 +938,7 @@ describe('face recognition attendance', { skip: !reachable && 'MongoDB is not re
     }
     assert.equal(sides.size, 2, 'both sides are asked for');
 
-    const clearWindow = async () => {
-      await models.Attendance.updateMany({ employeeId: people.asha._id }, [{ $set: { punches: { $map: { input: '$punches', in: { $mergeObjects: ['$$this', { time: { $subtract: ['$$this.time', 3_600_000] } }] } } } } }]);
-      await models.FaceProfile.updateOne({ employeeId: people.asha._id }, { $set: { lastPunchAt: new Date(Date.now() - 3_600_000) } });
-    };
+    const clearWindow = () => resetDay(people.asha);
     const here = () => gps(north(OIL, 30));
 
     // One frame of each "look at the camera" step caught mid-movement, or with
@@ -951,5 +966,103 @@ describe('face recognition attendance', { skip: !reachable && 'MongoDB is not re
     const motion = await models.FaceAttempt.findOne({ employeeId: people.asha._id, reason: 'LIVENESS_MOTION' }).sort({ createdAt: -1 }).lean();
     assert.equal(typeof motion.scores.turn, 'number');
     assert.ok(Math.abs(motion.scores.turn) < 0.05, 'a still head measures no turn');
+  });
+
+  test('40. Check In / Check Out: only the chosen action, once each, in order; failures record nothing', async () => {
+    const here = () => gps(north(OIL, 30));
+    const dayOf = async () => models.Attendance.findOne({ employeeId: people.asha._id }).lean();
+    const today = async () => (await call('asha', '/attendance/face/me')).body.data.today;
+    await resetDay(people.asha);
+    assert.deepEqual(
+      { in: (await today()).checkedIn, out: (await today()).checkedOut },
+      { in: false, out: false },
+      'the page can tell which action fits before the camera starts',
+    );
+
+    // The action must be chosen.
+    const c = await challenge('asha');
+    const unchosen = await call('asha', '/attendance/face/punch', { method: 'POST', body: { challengeId: c.challengeId, frames: captureFor(c.steps, 'asha'), location: here() } });
+    assert.equal(unchosen.status, 422);
+    assert.match(JSON.stringify(unchosen.body), /Choose Check In or Check Out/);
+
+    // 3. Check Out before Check In.
+    const early = await mobilePunch('asha', 'asha', here(), { punchType: 'OUT' });
+    assert.equal(early.status, 409);
+    assert.equal(early.body.code, 'NOT_CHECKED_IN');
+    assert.equal(early.body.message, 'Please check in first.');
+    assert.equal(await dayOf(), null, 'nothing recorded');
+
+    // 6. A failed face check records nothing (someone else's face, a photo).
+    assert.equal((await mobilePunch('asha', 'ben', here(), { punchType: 'IN' })).body.code, 'FACE_MISMATCH');
+    assert.equal((await mobilePunch('asha', 'asha', here(), { punchType: 'IN', still: true })).body.code, 'LIVENESS_MOTION');
+    // 7. Outside the geofence records nothing.
+    assert.equal((await mobilePunch('asha', 'asha', gps(north(OIL, 350)), { punchType: 'IN' })).body.code, 'OUTSIDE_RADIUS');
+    assert.equal(await dayOf(), null, 'no attendance from failed checks');
+
+    // 1. First Check In.
+    const checkIn = await mobilePunch('asha', 'asha', here(), { punchType: 'IN' });
+    assert.equal(checkIn.status, 201, JSON.stringify(checkIn.body));
+    assert.equal(checkIn.body.data.punchType, 'IN');
+    assert.equal(checkIn.body.message, 'Attendance check-in recorded');
+    assert.deepEqual({ in: (await today()).checkedIn, out: (await today()).checkedOut }, { in: true, out: false });
+
+    // 2. Second Check In -- even after the duplicate window has passed.
+    await ageLastPunch(people.asha, 30);
+    const secondIn = await mobilePunch('asha', 'asha', here(), { punchType: 'IN' });
+    assert.equal(secondIn.status, 409);
+    assert.equal(secondIn.body.code, 'ALREADY_CHECKED_IN');
+    assert.equal(secondIn.body.message, 'You have already checked in.');
+    assert.equal((await dayOf()).punches.length, 1);
+
+    // 4. First Check Out.
+    const checkOut = await mobilePunch('asha', 'asha', here(), { punchType: 'OUT' });
+    assert.equal(checkOut.status, 201, JSON.stringify(checkOut.body));
+    assert.equal(checkOut.body.data.punchType, 'OUT');
+    assert.equal(checkOut.body.message, 'Attendance check-out recorded');
+
+    // 5. Second Check Out.
+    await ageLastPunch(people.asha, 30);
+    const secondOut = await mobilePunch('asha', 'asha', here(), { punchType: 'OUT' });
+    assert.equal(secondOut.status, 409);
+    assert.equal(secondOut.body.code, 'ALREADY_CHECKED_OUT');
+    assert.equal(secondOut.body.message, 'You have already checked out.');
+    const done = await dayOf();
+    assert.deepEqual(done.punches.map((punch) => punch.direction), ['IN', 'OUT']);
+    assert.deepEqual({ in: (await today()).checkedIn, out: (await today()).checkedOut }, { in: true, out: true });
+
+    // Refusals are logged with the action asked for.
+    const refused = await models.FaceAttempt.findOne({ employeeId: people.asha._id, reason: 'ALREADY_CHECKED_OUT' }).lean();
+    assert.equal(refused.punchType, 'OUT');
+
+    // 8a. Two simultaneous Check Ins through the API: one is recorded.
+    await resetDay(people.asha);
+    const [a, b] = await Promise.all([
+      mobilePunch('asha', 'asha', here(), { punchType: 'IN' }),
+      mobilePunch('asha', 'asha', here(), { punchType: 'IN' }),
+    ]);
+    assert.deepEqual([a.status, b.status].sort(), [201, 409]);
+    assert.equal((await dayOf()).punches.length, 1);
+  });
+
+  test('41. the check-in / check-out write itself is atomic: racing writes record one punch', async () => {
+    // Straight at the write, past the per-person gate the API adds in front of it.
+    const { ingestFacePunch, FACE_PUNCH_OUTCOME } = await import('../services/attendance/attendanceIngest.service.js');
+    const worker = await models.Employee.create({ employeeCode: 'EMP012', firstName: 'Race', lastName: 'Worker', joiningDate: new Date('2025-01-01') });
+    const face = { deviceType: 'MOBILE', unitId: units.oil._id, matchScore: 0.9, livenessScore: 0.95 };
+    const req = { user: { id: null, tenantId: null } };
+    const punch = (time, punchType) => ingestFacePunch({ employee: worker.toObject(), time, deviceId: 'FACE-MOBILE', face, punchType }, req);
+
+    const ins = await Promise.all([punch(new Date(2026, 11, 14, 9, 0), 'IN'), punch(new Date(2026, 11, 14, 9, 0, 30), 'IN')]);
+    assert.deepEqual(ins.map((r) => r.outcome).sort(), [FACE_PUNCH_OUTCOME.RECORDED, FACE_PUNCH_OUTCOME.REFUSED].sort());
+    assert.equal(ins.find((r) => r.outcome === FACE_PUNCH_OUTCOME.REFUSED).refusal, 'ALREADY_CHECKED_IN');
+
+    const outs = await Promise.all([punch(new Date(2026, 11, 14, 18, 0), 'OUT'), punch(new Date(2026, 11, 14, 18, 0, 30), 'OUT')]);
+    assert.deepEqual(outs.map((r) => r.outcome).sort(), [FACE_PUNCH_OUTCOME.RECORDED, FACE_PUNCH_OUTCOME.REFUSED].sort());
+    assert.equal(outs.find((r) => r.outcome === FACE_PUNCH_OUTCOME.REFUSED).refusal, 'ALREADY_CHECKED_OUT');
+
+    const days = await models.Attendance.find({ employeeId: worker._id }).lean();
+    assert.equal(days.length, 1, 'one attendance day');
+    assert.deepEqual(days[0].punches.map((p) => p.direction), ['IN', 'OUT']);
+    assert.equal(days[0].status, 'PRESENT', 'the day is computed by the existing rules');
   });
 });

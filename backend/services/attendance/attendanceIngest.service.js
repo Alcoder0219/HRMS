@@ -339,6 +339,39 @@ export const FACE_PUNCH_OUTCOME = {
   RECORDED: 'RECORDED',
   DUPLICATE: 'DUPLICATE',
   HELD: 'HELD',
+  /** The Check In / Check Out asked for does not fit the day (see punchTypeRefusal). */
+  REFUSED: 'REFUSED',
+};
+
+/** Why a chosen Check In / Check Out cannot be recorded. */
+export const PUNCH_TYPE_REFUSAL = {
+  ALREADY_CHECKED_IN: 'ALREADY_CHECKED_IN',
+  ALREADY_CHECKED_OUT: 'ALREADY_CHECKED_OUT',
+  NOT_CHECKED_IN: 'NOT_CHECKED_IN',
+};
+
+/**
+ * Whether a chosen punch fits the day, under the rules the day is computed by
+ * (first punch in, last punch out): a day with no punch is not checked in; a
+ * day with one is checked in; a day with two or more is checked out. Every
+ * punch on the day counts, whatever recorded it. Null when the punch fits.
+ */
+export const punchTypeRefusal = (punches = [], punchType) => {
+  const count = punches.length;
+  if (punchType === 'IN') return count > 0 ? PUNCH_TYPE_REFUSAL.ALREADY_CHECKED_IN : null;
+  if (punchType === 'OUT') {
+    if (count === 0) return PUNCH_TYPE_REFUSAL.NOT_CHECKED_IN;
+    if (count > 1) return PUNCH_TYPE_REFUSAL.ALREADY_CHECKED_OUT;
+  }
+  return null;
+};
+
+/** The shift day a face punch at `time` belongs to, and that day's record (or null). */
+export const facePunchDay = async (employee, time = new Date()) => {
+  const shift = employee.shiftId ? await Shift.findById(employee.shiftId._id ?? employee.shiftId).lean() : null;
+  const day = attributeShiftDay(time, shift);
+  const existing = await attendanceRepository.findByEmployeeAndDate(employee._id, day);
+  return { day, existing };
 };
 
 /**
@@ -361,15 +394,19 @@ export const FACE_PUNCH_OUTCOME = {
  *
  * `employee` is a lean employee document; `face` the punch's verification
  * block (device type, unit, kiosk, attempt, scores).
+ *
+ * `punchType` ('IN' | 'OUT') is the action the employee chose (mobile Check In
+ * / Check Out). It must fit the day (punchTypeRefusal), and it is written
+ * with a guarded update that adds the punch only if the day still holds the
+ * punches it was checked against -- so concurrent requests cannot record a
+ * second check-in or check-out. Without it (kiosk) the direction is worked out
+ * as described above.
  */
 export const ingestFacePunch = async (
-  { employee, time = new Date(), deviceId, location = null, face, duplicateWindowMinutes = 2 },
+  { employee, time = new Date(), deviceId, location = null, face, duplicateWindowMinutes = 2, punchType = null },
   req,
 ) => {
-  const shift = employee.shiftId ? await Shift.findById(employee.shiftId._id ?? employee.shiftId).lean() : null;
-  const day = attributeShiftDay(time, shift);
-
-  const existing = await attendanceRepository.findByEmployeeAndDate(employee._id, day);
+  const { day, existing } = await facePunchDay(employee, time);
 
   const held = holdReason(existing, { allowCorrectedDays: false });
   if (held) {
@@ -377,6 +414,10 @@ export const ingestFacePunch = async (
   }
 
   const punches = existing?.punches ?? [];
+  if (punchType) {
+    const refusal = punchTypeRefusal(punches, punchType);
+    if (refusal) return { outcome: FACE_PUNCH_OUTCOME.REFUSED, refusal, day };
+  }
   const windowMs = Math.max(0, duplicateWindowMinutes) * 60_000;
   const recent = punches
     .map((punch) => new Date(punch.time))
@@ -386,24 +427,37 @@ export const ingestFacePunch = async (
     return { outcome: FACE_PUNCH_OUTCOME.DUPLICATE, lastPunchAt: recent, day };
   }
 
-  const direction = punches.length ? 'OUT' : 'IN';
-
-  await attendanceRepository.upsertDay(employee._id, day, {
+  const direction = punchType ?? (punches.length ? 'OUT' : 'IN');
+  const punch = {
+    time,
+    source: ATTENDANCE_SOURCE.FACE,
+    direction,
+    deviceId: deviceId ?? null,
+    location,
+    ip: req?.ip ?? null,
+    recordedBy: req?.user?.id ?? null,
+    face,
+  };
+  const daySetup = {
     set: { tenantId: employee.tenantId ?? null },
     setOnInsert: { markedBy: req?.user?.id ?? null, source: ATTENDANCE_SOURCE.FACE },
-    push: {
-      punches: {
-        time,
-        source: ATTENDANCE_SOURCE.FACE,
-        direction,
-        deviceId: deviceId ?? null,
-        location,
-        ip: req?.ip ?? null,
-        recordedBy: req?.user?.id ?? null,
-        face,
-      },
-    },
-  });
+  };
+
+  if (!punchType) {
+    await attendanceRepository.upsertDay(employee._id, day, { ...daySetup, push: { punches: punch } });
+  } else {
+    // The day must exist for the guarded write; creating it adds no punch.
+    if (!existing) await attendanceRepository.upsertDay(employee._id, day, daySetup);
+    const written = await attendanceRepository.pushPunchIfCount(employee._id, day, punches.length, punch);
+    if (!written) {
+      // Another punch landed between the check and the write.
+      const now = await attendanceRepository.findByEmployeeAndDate(employee._id, day);
+      const refusal =
+        punchTypeRefusal(now?.punches ?? [], punchType) ??
+        (punchType === 'IN' ? PUNCH_TYPE_REFUSAL.ALREADY_CHECKED_IN : PUNCH_TYPE_REFUSAL.ALREADY_CHECKED_OUT);
+      return { outcome: FACE_PUNCH_OUTCOME.REFUSED, refusal, day };
+    }
+  }
 
   const context = await loadDayContext(employee, day);
   const record = await recomputeDay(employee, day, { context, req, source: ATTENDANCE_SOURCE.FACE });
@@ -551,6 +605,9 @@ export const importAttendanceFile = async (buffer, { dryRun = false } = {}, req)
 export default {
   ingestBiometric,
   ingestFacePunch,
+  facePunchDay,
+  punchTypeRefusal,
+  PUNCH_TYPE_REFUSAL,
   importAttendanceFile,
   buildImportTemplate,
   IMPORT_COLUMNS,

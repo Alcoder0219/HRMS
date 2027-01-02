@@ -72,6 +72,19 @@ export const upsertDay = (employeeId, date, { set = {}, setOnInsert = {}, push =
   });
 };
 
+/**
+ * Appends one punch only if the day still holds exactly `count` punches, in a
+ * single atomic update: of two requests racing to add the same check-in or
+ * check-out, one matches and the other finds nothing. Returns the updated day,
+ * or null when the day has moved on (or does not exist).
+ */
+export const pushPunchIfCount = (employeeId, date, count, punch) => {
+  const filter = { employeeId, date: startOfDay(date) };
+  if (count === 0) filter.$or = [{ punches: { $size: 0 } }, { punches: { $exists: false } }];
+  else filter.punches = { $size: count };
+  return Attendance.findOneAndUpdate(filter, { $push: { punches: punch } }, { new: true, runValidators: true });
+};
+
 export const updateById = (id, update) =>
   Attendance.findByIdAndUpdate(id, update, { new: true, runValidators: true }).populate(POPULATE);
 
@@ -213,6 +226,7 @@ export default {
   findRawForRangePage,
   countForRange,
   upsertDay,
+  pushPunchIfCount,
   updateById,
   lockRange,
   dailySummary,

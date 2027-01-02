@@ -82,6 +82,11 @@ export const assistedRegisterSchema = {
 export const mobilePunchSchema = {
   body: Joi.object({
     ...capture,
+    // The action the employee chose: Check In or Check Out.
+    punchType: Joi.string()
+      .valid('IN', 'OUT')
+      .required()
+      .messages({ 'any.required': 'Choose Check In or Check Out.', 'any.only': 'Choose Check In or Check Out.' }),
     location: Joi.object({
       latitude: Joi.number().min(-90).max(90).required(),
       longitude: Joi.number().min(-180).max(180).required(),

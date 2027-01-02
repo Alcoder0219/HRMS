@@ -17,6 +17,9 @@ import {
   faceErrorMessage,
   locationErrorMessage,
   locationPermission,
+  PUNCH_ACTION_LABELS,
+  PUNCH_TYPE_REFUSALS,
+  punchTypeMessage,
   percent,
   stepPrompt,
   stripDataUrl,
@@ -73,6 +76,24 @@ test('location permission is reported when the browser can say, and null when it
     if (original) Object.defineProperty(globalThis, 'navigator', original);
     else delete globalThis.navigator;
   }
+});
+
+test('Check In / Check Out: the chosen action is checked against today before the camera starts', () => {
+  const none = { checkedIn: false, checkedOut: false };
+  const inOnly = { checkedIn: true, checkedOut: false };
+  const both = { checkedIn: true, checkedOut: true };
+
+  assert.equal(punchTypeMessage(none, 'IN'), null);
+  assert.equal(punchTypeMessage(inOnly, 'IN'), 'You have already checked in.');
+  assert.equal(punchTypeMessage(none, 'OUT'), 'Please check in first.');
+  assert.equal(punchTypeMessage(inOnly, 'OUT'), null);
+  assert.equal(punchTypeMessage(both, 'OUT'), 'You have already checked out.');
+  assert.equal(punchTypeMessage(both, 'IN'), 'You have already checked in.');
+  // No status yet: the server decides.
+  assert.equal(punchTypeMessage(null, 'OUT'), null);
+
+  assert.deepEqual(PUNCH_ACTION_LABELS, { IN: 'Check In', OUT: 'Check Out' });
+  PUNCH_TYPE_REFUSALS.forEach((code) => assert.notEqual(failureLabel(code), code, `labelled: ${code}`));
 });
 
 test('data URLs are reduced to their base64 payload', () => {
