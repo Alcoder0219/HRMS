@@ -39,6 +39,8 @@ const EmployeeDetailPage = lazy(() => import('@pages/employees/EmployeeDetailPag
 const EmployeeAssetsPage = lazy(() => import('@pages/employees/EmployeeAssetsPage.jsx'));
 const AssetDetailPage = lazy(() => import('@pages/employees/AssetDetailPage.jsx'));
 const AssetVerifyPage = lazy(() => import('@pages/public/AssetVerifyPage.jsx'));
+const FaceKioskPage = lazy(() => import('@pages/public/FaceKioskPage.jsx'));
+const FaceRecognitionPage = lazy(() => import('@pages/attendance/FaceRecognitionPage.jsx'));
 const EmployeeDocumentsPage = lazy(() => import('@pages/employees/EmployeeDocumentsPage.jsx'));
 const EmployeeMovementsPage = lazy(() => import('@pages/employees/EmployeeMovementsPage.jsx'));
 
@@ -145,6 +147,10 @@ export const ROUTES = [
   // guard and layout, so it needs no session and shows no app chrome.
   { path: PATHS.assetVerify, element: load(AssetVerifyPage) },
 
+  // A face attendance kiosk. Outside the session guard: nobody signs in at a
+  // kiosk, which authenticates with its own device credential instead.
+  { path: PATHS.faceKiosk, element: load(FaceKioskPage) },
+
   /* ------------------------------------------------------ authenticated -- */
   {
     element: <RequireAuth />,
@@ -246,6 +252,8 @@ export const ROUTES = [
               { path: PATHS.attendancePolicy, element: load(AttendancePolicyPage) },
               { path: PATHS.attendanceCompOff, element: load(CompOffPage) },
               { path: PATHS.attendanceHistory, element: load(AttendanceHistoryPage) },
+              { path: PATHS.faceAttendance, element: load(FaceRecognitionPage) },
+              { path: PATHS.faceAttendanceSection, element: load(FaceRecognitionPage) },
               { path: PATHS.holidays, element: load(HolidayCalendarPage) },
               {
                 element: <RequirePermission resource={RESOURCES.ATTENDANCE} action={ACTIONS.DASHBOARD} />,

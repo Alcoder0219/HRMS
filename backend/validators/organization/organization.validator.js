@@ -41,6 +41,14 @@ const bodies = {
     nssfEmployerCode: optionalText(40),
     nhifEmployerCode: optionalText(40),
     wcfEmployerCode: optionalText(40),
+    faceAttendanceEnabled: Joi.boolean(),
+    faceLocationName: optionalText(200),
+    faceLatitude: Joi.number().min(-90).max(90).allow(null, ''),
+    faceLongitude: Joi.number().min(-180).max(180).allow(null, ''),
+    faceRadiusMetres: Joi.number().integer().min(20).max(5000).allow(null, '').messages({
+      'number.min': 'Attendance radius must be at least 20 metres',
+      'number.max': 'Attendance radius cannot exceed 5000 metres',
+    }),
     isActive: Joi.boolean(),
   },
 
@@ -114,6 +122,23 @@ const gradeBand = (schema) =>
     return value;
   });
 
+/**
+ * Face attendance cannot be switched on without a location: a unit that
+ * accepted face punches from anywhere is exactly what the settings prevent.
+ */
+const blank = (value) => value === undefined || value === null || value === '';
+
+const faceLocation = (schema) =>
+  schema.custom((value, helpers) => {
+    if (value.faceAttendanceEnabled === true && (blank(value.faceLatitude) || blank(value.faceLongitude))) {
+      return helpers.message('Pick the unit location on the map before enabling face attendance');
+    }
+    if (blank(value.faceLatitude) !== blank(value.faceLongitude)) {
+      return helpers.message('Latitude and longitude must be given together');
+    }
+    return value;
+  });
+
 /** Required fields on create; every field optional on update (a partial patch). */
 const bodyFor = (master, { partial }) => {
   const shape = bodies[master];
@@ -130,7 +155,7 @@ const bodyFor = (master, { partial }) => {
     ),
   );
 
-  const withBand = master === 'grades' ? gradeBand(built) : built;
+  const withBand = master === 'grades' ? gradeBand(built) : master === 'units' ? faceLocation(built) : built;
 
   // An empty PATCH is a mistake, not a no-op worth a database round trip.
   return partial ? withBand.min(1) : withBand;

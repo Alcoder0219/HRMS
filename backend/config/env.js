@@ -38,6 +38,14 @@ const readInt = (key, fallback) => {
   return value;
 };
 
+const readFloat = (key, fallback) => {
+  const value = Number.parseFloat(read(key, String(fallback)));
+  if (!Number.isFinite(value)) {
+    throw new Error(`[config] Environment variable ${key} must be a number`);
+  }
+  return value;
+};
+
 const readBool = (key, fallback) => {
   const value = read(key, String(fallback));
   return value === 'true' || value === '1';
@@ -318,6 +326,37 @@ export const env = {
    * TZ says otherwise.
    */
   biometricTimeZone: process.env.BIOMETRIC_DEVICE_TIMEZONE || null,
+
+  /**
+   * Face recognition attendance. See docs/FACE_ATTENDANCE.md.
+   *
+   * `templateKey` encrypts face templates at rest (AES-256-GCM). It is a
+   * secret: 32 random bytes, base64. In production nothing falls back -- with
+   * no key the face module reports itself unavailable and the rest of the HRMS
+   * runs as before. Outside production a development key is derived from the
+   * JWT secret so a local checkout works without extra setup.
+   *
+   * Every threshold is configurable. Raising `matchThreshold` trades more
+   * "face not recognised" retries for fewer wrong matches.
+   */
+  face: {
+    enabled: readBool('FACE_ATTENDANCE_ENABLED', true),
+    templateKey: process.env.FACE_TEMPLATE_KEY || null,
+    modelsDir: path.resolve(ROOT_DIR, read('FACE_MODELS_DIR', 'face-models')),
+    detectionThreshold: readFloat('FACE_DETECTION_THRESHOLD', 0.75),
+    matchThreshold: readFloat('FACE_MATCH_THRESHOLD', 0.42),
+    kioskMatchMargin: readFloat('FACE_KIOSK_MATCH_MARGIN', 0.06),
+    livenessThreshold: readFloat('FACE_LIVENESS_THRESHOLD', 0.8),
+    minYawDelta: readFloat('FACE_MIN_YAW_DELTA', 0.12),
+    minFacePixels: readInt('FACE_MIN_FACE_PIXELS', 90),
+    maxGpsAccuracyMetres: readInt('FACE_MAX_GPS_ACCURACY_METRES', 100),
+    maxLocationAgeSeconds: readInt('FACE_MAX_LOCATION_AGE_SECONDS', 120),
+    duplicateWindowMinutes: readInt('FACE_DUPLICATE_WINDOW_MINUTES', 2),
+    challengeTtlSeconds: readInt('FACE_CHALLENGE_TTL_SECONDS', 90),
+    failedLogRetentionDays: readInt('FACE_FAILED_LOG_RETENTION_DAYS', 180),
+    kioskRateLimitPerMinute: readInt('FACE_KIOSK_RATE_LIMIT_PER_MINUTE', 60),
+    captureRateLimitPerMinute: readInt('FACE_CAPTURE_RATE_LIMIT_PER_MINUTE', 30),
+  },
 
   log: {
     level: read('LOG_LEVEL', isProduction ? 'info' : 'debug'),

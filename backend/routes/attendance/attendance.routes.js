@@ -10,6 +10,7 @@ import { requirePermission } from '../../middlewares/authorize.js';
 import { spreadsheetUpload } from '../../config/multer.js';
 import { ACTIONS } from '../../utils/constants.js';
 import schemas from '../../validators/attendance/attendance.validator.js';
+import faceRoutes from './face.routes.js';
 
 const router = Router();
 
@@ -22,6 +23,9 @@ const router = Router();
  * Literal paths precede `/:id` -- Express matches in order, and `/summary`
  * would otherwise be captured as a record id.
  */
+
+// Face recognition attendance. Ahead of every `/:id` route.
+router.use('/face', faceRoutes);
 
 /* ---------------------------------------------------------- self service -- */
 

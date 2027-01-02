@@ -50,4 +50,29 @@ export const publicQrLimiter = rateLimit({
   limit: 60,
 });
 
+/**
+ * Face captures (registration and punches). Each one runs the face engine, so
+ * a person retrying normally never reaches this, while a loop is cut off.
+ */
+export const faceCaptureLimiter = rateLimit({
+  ...base,
+  windowMs: 60 * 1000,
+  limit: env.face.captureRateLimitPerMinute,
+});
+
+/** A kiosk serves a queue of employees from one address. */
+export const faceKioskLimiter = rateLimit({
+  ...base,
+  windowMs: 60 * 1000,
+  limit: env.face.kioskRateLimitPerMinute,
+});
+
+/** Activation codes are short, so guesses are counted hard -- failures only. */
+export const faceKioskActivationLimiter = rateLimit({
+  ...base,
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  skipSuccessfulRequests: true,
+});
+
 export default apiLimiter;

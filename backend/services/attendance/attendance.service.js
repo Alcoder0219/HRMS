@@ -492,7 +492,7 @@ const FILTER_DEFINITIONS = {
  * Scope-aware base filter. An employee sees their own days, a manager their
  * team's, HR the whole tenant -- decided by the RBAC scope, not by the caller.
  */
-const scopedFilter = async (req, extra = {}) => {
+export const scopedFilter = async (req, extra = {}) => {
   const scope = buildScopeFilter(req, {
     ownerField: 'employeeId',
     managerField: 'employeeId',

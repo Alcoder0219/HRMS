@@ -331,6 +331,87 @@ export const ingestBiometric = async (
 };
 
 /* -------------------------------------------------------------------------- */
+/*                              Face recognition                              */
+/* -------------------------------------------------------------------------- */
+
+/** What became of one face punch. */
+export const FACE_PUNCH_OUTCOME = {
+  RECORDED: 'RECORDED',
+  DUPLICATE: 'DUPLICATE',
+  HELD: 'HELD',
+};
+
+/**
+ * Records one verified face punch on the attendance day, through the same
+ * steps a biometric punch takes: the shift day from `attributeShiftDay` (so a
+ * night-shift exit lands on the day the shift began), the same hold on locked,
+ * regularized or manually corrected days, append, then `recomputeDay` -- which
+ * is where late, early going, half day, overtime and worked hours come from.
+ * Nothing here computes attendance itself.
+ *
+ * Direction follows the rules the day is computed by -- first in, last out:
+ * the first punch of the shift day is IN and every later one is OUT, the
+ * latest standing as the check-out. It is not a blind toggle: a fourth punch
+ * is still OUT, because it moves the check-out, not back in.
+ *
+ * Any punch -- face, biometric or other -- within
+ * FACE_DUPLICATE_WINDOW_MINUTES is treated as the same event and the face
+ * punch is refused, so a device punch and a face punch a few seconds apart
+ * cannot turn into a zero-length day.
+ *
+ * `employee` is a lean employee document; `face` the punch's verification
+ * block (device type, unit, kiosk, attempt, scores).
+ */
+export const ingestFacePunch = async (
+  { employee, time = new Date(), deviceId, location = null, face, duplicateWindowMinutes = 2 },
+  req,
+) => {
+  const shift = employee.shiftId ? await Shift.findById(employee.shiftId._id ?? employee.shiftId).lean() : null;
+  const day = attributeShiftDay(time, shift);
+
+  const existing = await attendanceRepository.findByEmployeeAndDate(employee._id, day);
+
+  const held = holdReason(existing, { allowCorrectedDays: false });
+  if (held) {
+    return { outcome: FACE_PUNCH_OUTCOME.HELD, reason: held, locked: Boolean(existing?.isLocked), day };
+  }
+
+  const punches = existing?.punches ?? [];
+  const windowMs = Math.max(0, duplicateWindowMinutes) * 60_000;
+  const recent = punches
+    .map((punch) => new Date(punch.time))
+    .filter((punchTime) => Math.abs(time - punchTime) < windowMs)
+    .sort((a, b) => b - a)[0];
+  if (recent) {
+    return { outcome: FACE_PUNCH_OUTCOME.DUPLICATE, lastPunchAt: recent, day };
+  }
+
+  const direction = punches.length ? 'OUT' : 'IN';
+
+  await attendanceRepository.upsertDay(employee._id, day, {
+    set: { tenantId: employee.tenantId ?? null },
+    setOnInsert: { markedBy: req?.user?.id ?? null, source: ATTENDANCE_SOURCE.FACE },
+    push: {
+      punches: {
+        time,
+        source: ATTENDANCE_SOURCE.FACE,
+        direction,
+        deviceId: deviceId ?? null,
+        location,
+        ip: req?.ip ?? null,
+        recordedBy: req?.user?.id ?? null,
+        face,
+      },
+    },
+  });
+
+  const context = await loadDayContext(employee, day);
+  const record = await recomputeDay(employee, day, { context, req, source: ATTENDANCE_SOURCE.FACE });
+
+  return { outcome: FACE_PUNCH_OUTCOME.RECORDED, direction, day, record };
+};
+
+/* -------------------------------------------------------------------------- */
 /*                               File ingest                                  */
 /* -------------------------------------------------------------------------- */
 
@@ -467,4 +548,12 @@ export const importAttendanceFile = async (buffer, { dryRun = false } = {}, req)
   return summary;
 };
 
-export default { ingestBiometric, importAttendanceFile, buildImportTemplate, IMPORT_COLUMNS, PUNCH_OUTCOME };
+export default {
+  ingestBiometric,
+  ingestFacePunch,
+  importAttendanceFile,
+  buildImportTemplate,
+  IMPORT_COLUMNS,
+  PUNCH_OUTCOME,
+  FACE_PUNCH_OUTCOME,
+};

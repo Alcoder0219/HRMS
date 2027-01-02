@@ -11,3 +11,7 @@ uploads/**/*
 
 *.log
 .DS_Store
+
+# Face recognition models: downloaded by `npm run face:models` (and the Docker
+# build), pinned by SHA-256 in services/face/faceModels.js -- not committed.
+face-models/

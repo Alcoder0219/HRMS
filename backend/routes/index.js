@@ -10,6 +10,7 @@ import { RESOURCES } from '../utils/constants.js';
 
 import authRoutes from './auth/auth.routes.js';
 import publicRoutes from './public/public.routes.js';
+import faceKioskRoutes from './public/faceKiosk.routes.js';
 import tenantRoutes from './tenant/tenant.routes.js';
 import employeeRoutes from './employee/employee.routes.js';
 import organizationRoutes from './organization/organization.routes.js';
@@ -43,6 +44,10 @@ router.use('/auth', authRoutes);
 // Read-only pages opened without an account: what a scanned asset QR sticker
 // shows. Nothing here writes, and each route names exactly what it returns.
 router.use('/public', publicRoutes);
+
+// Face attendance kiosks. No session -- each kiosk authenticates with its own
+// device credential, checked on every route inside.
+router.use('/face-kiosk', faceKioskRoutes);
 
 /* -------------------------------------------------------------------------- */
 /*                            Authenticated wall                              */

@@ -49,7 +49,8 @@ export const corsOptions = {
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Tenant-Id', 'X-Requested-With'],
+  // X-Face-Kiosk: a face attendance kiosk's device credential.
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Tenant-Id', 'X-Requested-With', 'X-Face-Kiosk'],
   // Exposed so the browser can read them on cross-origin responses -- without
   // this the client cannot see paging counts or the bank-file row totals.
   exposedHeaders: [

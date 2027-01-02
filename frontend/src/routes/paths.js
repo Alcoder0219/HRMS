@@ -19,6 +19,9 @@ export const PATHS = {
 
   // Public: what an asset's QR sticker opens. No sign-in.
   assetVerify: '/asset/verify/:token',
+  // Public: a face attendance kiosk device. No user signs in; the kiosk holds
+  // its own device credential.
+  faceKiosk: '/face-kiosk',
 
   dashboard: '/dashboard',
 
@@ -54,6 +57,8 @@ export const PATHS = {
   attendanceReports: '/attendance/reports',
   attendanceBiometric: '/attendance/biometric',
   attendanceHistory: '/attendance/history',
+  faceAttendance: '/attendance/face',
+  faceAttendanceSection: '/attendance/face/:section',
 
   leave: '/leave',
   leaveTypes: '/leave/types',
