@@ -224,6 +224,15 @@ const KioskManagementSection = ({ units = [] }) => {
     { key: 'status', label: 'Status', render: (row) => <Chip size="small" color={KIOSK_STATUS[row.status]?.color} label={KIOSK_STATUS[row.status]?.label ?? row.status} /> },
     { key: 'lastSeen', label: 'Last seen', render: (row) => (row.lastSeenAt ? formatDateTime(row.lastSeenAt) : '—') },
     {
+      key: 'session',
+      label: 'Signed in until',
+      render: (row) => {
+        if (!row.sessionExpiresAt) return '—';
+        if (row.sessionExpired) return <Chip size="small" color="warning" variant="outlined" label="Expired — issue a new code" />;
+        return formatDateTime(row.sessionExpiresAt);
+      },
+    },
+    {
       key: 'actions',
       label: '',
       align: 'right',

@@ -42,11 +42,11 @@ phone / kiosk browser                      hrms-backend (Cloud Run, same service
                                             6. same person throughout (embeddings ≥ 0.5)
                                             7. SFace 128-d embedding → compare with the approved,
                                                encrypted template
-                                            8. phone: geofence (Haversine) against the unit
-                                            9. phone: the employee's choice -- Check In only if the
-                                               shift day has no punch, Check Out only if it has
-                                               exactly one (written atomically); kiosk: IN if first
-                                               punch of the shift day, else OUT
+                                            8. geofence (Haversine): phone against the employee's
+                                               units; kiosk/tablet against its own unit
+                                            9. the employee's choice -- Check In only if the shift
+                                               day has no punch, Check Out only if it has exactly
+                                               one (written atomically); phone and kiosk alike
                                            10. existing attendance pipeline (shift day, hold rules,
                                                recompute) — source FACE, device MOBILE/KIOSK
 ```
@@ -95,8 +95,17 @@ Verified in the browser test: a still photo in front of the camera was refused a
 
 1. HR registers a kiosk (name + unit) under **Kiosk Management** and gets a one-time activation code (8 characters, 24 h, shown once).
 2. On the device, open `/face-kiosk`, enter the device code and activation code. The device receives a 32-byte secret kept in its browser storage; the server stores only its hash.
-3. Employees press **Mark attendance** and follow the prompts. Matching is 1:N across approved faces; the best match must beat the runner-up by a margin, and the employee must belong to the kiosk's unit.
-4. HR can deactivate, reactivate, issue a new code (which logs the device out) or revoke permanently, and view each kiosk's activity.
+3. Employees press **Check In** or **Check Out** and follow the prompts. Matching is 1:N across approved faces; the best match must beat the runner-up by a margin, and the employee must be authorised for the kiosk's unit (their own unit or an additional unit on their account). The punch is saved against the identified employee; the kiosk is only the device.
+4. The device's GPS position must be within the unit's radius, checked exactly as for a phone (accuracy, freshness, plausibility). A kiosk without location cannot punch.
+5. HR can edit (reassign to another unit), deactivate, reactivate, issue a new code (which logs the device out) or revoke permanently, and view each kiosk's activity.
+
+**Shared unit tablet.** A normal Android tablet in Chrome is a kiosk: HR registers one per unit (or several), activates it with the one-time code, and every approved employee authorised for that unit uses it -- no employee signs in on it. The device credential:
+
+- identifies the device and its unit only, and opens nothing but `/api/v1/face-kiosk/*` (no HRMS page or API accepts it);
+- expires `FACE_KIOSK_SESSION_DAYS` (30) days after activation; the tablet warns in its last 7 days and Kiosk Management shows the date; HR renews it with **New activation code**;
+- can be ended from the tablet (**Sign out this device**, confirmed by typing the device code), by deactivation, a new code, or revocation.
+
+Opening `/face-kiosk` on a device signs out any HRMS user session in that browser, so a login left behind during setup cannot be reached from the shared tablet. Location permission is requested at activation, so the browser prompt never interrupts an employee's punch.
 
 Kiosk endpoints are rate-limited per IP (60/min) and activation to 10 failures per 15 min.
 
@@ -155,6 +164,7 @@ Optional tuning (defaults shown), documented in `backend/.env.example`:
 | `FACE_FAILED_LOG_RETENTION_DAYS` | `180` | |
 | `FACE_CAPTURE_RATE_LIMIT_PER_MINUTE` | `30` | per IP |
 | `FACE_KIOSK_RATE_LIMIT_PER_MINUTE` | `60` | per IP |
+| `FACE_KIOSK_SESSION_DAYS` | `30` | a kiosk / shared tablet must be re-activated after this |
 
 ## 6. Deployment (each step needs approval)
 

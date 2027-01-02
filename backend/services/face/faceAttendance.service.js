@@ -438,12 +438,22 @@ export const markMobile = async ({ challengeId, frames, location, punchType }, r
  * Kiosk: whoever stands in front of it, identified among the approved faces,
  * then checked against the kiosk's unit.
  */
-export const markKiosk = async ({ challengeId, frames }, kiosk, req) => {
+export const markKiosk = async ({ challengeId, frames, punchType, location }, kiosk, req) => {
   engine.assertAvailable();
   const tenantId = kiosk.tenantId ?? null;
 
   return withAttemptLog(
-    { tenantId, kind: FACE_ATTEMPT_KIND.KIOSK, deviceType: FACE_DEVICE_TYPE.KIOSK, kioskId: kiosk._id, unitId: kiosk.unitId },
+    {
+      tenantId,
+      kind: FACE_ATTEMPT_KIND.KIOSK,
+      deviceType: FACE_DEVICE_TYPE.KIOSK,
+      kioskId: kiosk._id,
+      unitId: kiosk.unitId,
+      punchType: punchType ?? null,
+      location: location
+        ? { latitude: location.latitude ?? null, longitude: location.longitude ?? null, accuracy: location.accuracy ?? null }
+        : null,
+    },
     req,
     async (context) => {
       const unit = await Unit.findOne({ _id: kiosk.unitId, tenantId }).lean();
@@ -451,6 +461,20 @@ export const markKiosk = async ({ challengeId, frames }, kiosk, req) => {
         throw new FaceError(
           FACE_FAILURE.UNIT_NOT_CONFIGURED,
           `Face attendance is not set up for ${unit?.name ?? 'this kiosk\'s unit'}. Contact HR.`,
+        );
+      }
+
+      // The device must be at its unit: same location checks and radius as a
+      // phone punch, against the unit HR registered the device to.
+      const position = validateLocation(location);
+      const radius = unitRadius(unit);
+      const distance = Math.round(distanceInMetres(position, { latitude: unit.faceLatitude, longitude: unit.faceLongitude }));
+      Object.assign(context, { distanceMetres: distance, radiusMetres: radius });
+      if (distance > radius) {
+        throw new FaceError(
+          FACE_FAILURE.OUTSIDE_RADIUS,
+          `This device is ${distance} m from ${unit.name}. Face attendance here is allowed only within ${radius} m of the unit.`,
+          { extra: { distanceMetres: distance, radiusMetres: radius, unit: unit.name } },
         );
       }
 
@@ -501,6 +525,12 @@ export const markKiosk = async ({ challengeId, frames }, kiosk, req) => {
         );
       }
 
+      // The chosen action against this employee's attendance today; checked
+      // again, atomically, when the punch is written.
+      const { existing } = await facePunchDay(employee);
+      const early = punchTypeRefusal(existing?.punches ?? [], punchType);
+      if (early) throw punchTypeError(early);
+
       const now = new Date();
       const kioskReq = {
         ip: req.ip,
@@ -515,7 +545,8 @@ export const markKiosk = async ({ challengeId, frames }, kiosk, req) => {
           profile: best.profile,
           now,
           deviceId: kiosk.deviceCode,
-          location: null,
+          punchType,
+          location: { ...position, withinGeofence: true, distanceMetres: distance, siteName: unit.name },
           face: {
             deviceType: FACE_DEVICE_TYPE.KIOSK,
             unitId: unit._id,

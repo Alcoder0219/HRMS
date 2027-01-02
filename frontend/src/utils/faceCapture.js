@@ -250,6 +250,7 @@ export const FAILURE_REASONS = {
   NOT_CHECKED_IN: 'Check Out before Check In',
   KIOSK_UNAUTHORISED: 'Kiosk not registered',
   KIOSK_INACTIVE: 'Kiosk inactive',
+  KIOSK_SESSION_EXPIRED: 'Device session expired',
   ERROR: 'Unexpected error',
 };
 

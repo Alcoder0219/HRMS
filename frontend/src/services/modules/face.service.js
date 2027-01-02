@@ -86,6 +86,7 @@ export const kioskService = {
   session: () => kioskCall({ method: 'get', url: '/face-kiosk/session' }),
   challenge: () => kioskCall({ method: 'post', url: '/face-kiosk/challenge', data: {} }),
   punch: (payload) => kioskCall({ method: 'post', url: '/face-kiosk/punch', data: payload }),
+  signOut: (deviceCode) => kioskCall({ method: 'post', url: '/face-kiosk/sign-out', data: { deviceCode } }),
 };
 
 export default faceService;

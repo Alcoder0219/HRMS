@@ -23,5 +23,6 @@ router.use(faceKioskLimiter, authenticateKiosk);
 router.get('/session', controller.session);
 router.post('/challenge', validate(schemas.kioskChallengeSchema), controller.challenge);
 router.post('/punch', validate(schemas.kioskPunchSchema), controller.punch);
+router.post('/sign-out', validate(schemas.kioskSignOutSchema), controller.signOut);
 
 export default router;
