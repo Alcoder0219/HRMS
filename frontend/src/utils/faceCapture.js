@@ -142,6 +142,12 @@ export const punchTypeMessage = (today, punchType) => {
   // The server says which action each button would be refused with; several
   // Check In / Check Out sessions a day are allowed, in turn.
   if (today.refusals) return PUNCH_TYPE_REFUSAL_MESSAGES[today.refusals[punchType]] ?? null;
+  // Otherwise by where the day stands (its latest punch).
+  if (today.state) {
+    if (punchType === 'IN') return today.state === 'CHECKED_IN' ? PUNCH_TYPE_REFUSAL_MESSAGES.ALREADY_CHECKED_IN : null;
+    if (today.state === 'NOT_STARTED') return PUNCH_TYPE_REFUSAL_MESSAGES.NOT_CHECKED_IN;
+    return today.state === 'CHECKED_OUT' ? PUNCH_TYPE_REFUSAL_MESSAGES.ALREADY_CHECKED_OUT : null;
+  }
   if (punchType === 'IN' && today.checkedIn) return 'You have already checked in.';
   if (punchType === 'OUT') {
     if (!today.checkedIn) return 'Please check in first.';

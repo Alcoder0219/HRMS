@@ -307,33 +307,52 @@ const isFace = (punch) => punch?.source === ATTENDANCE_SOURCE.FACE;
  *
  * With face attendance an employee may check in and out several times a day,
  * each punch chosen and verified; the time between a Check Out and the next
- * Check In is a break, not work. This reads such a day as its sessions:
- * IN-OUT pairs in time order, the last one possibly still open.
+ * Check In is a break, not work. This reads such a day as its sessions in
+ * time order: a Check In opens a session, a Check Out closes it, and the last
+ * one may still be open -- the day is checked in exactly when its latest
+ * punch is a Check In.
  *
- * Only a day whose punches are ALL face punches that alternate IN, OUT, IN,
- * OUT... (starting with IN) is read this way. Any other day -- biometric door
- * swipes, files, manual entries, a mix, or older face days recorded before the
- * choice existed (IN, OUT, OUT) -- returns null and keeps first-in / last-out,
- * exactly as before. Nothing is ever inferred: an open session stays open.
+ * Face days recorded before the choice existed took the first punch as IN and
+ * every later one as OUT (IN, OUT, OUT, OUT), each OUT moving the check-out.
+ * A run of Check Outs therefore ends its session at the LAST of them, which
+ * reads those days exactly as first-in / last-out did -- and, the latest punch
+ * being a Check Out, lets the employee Check In again.
+ *
+ * Only a day whose punches are ALL face punches, starting with a Check In and
+ * never with two Check Ins in a row, is read this way. Any other day --
+ * biometric door swipes, files, manual entries, a mix -- returns null and
+ * keeps first-in / last-out, exactly as before. Nothing is ever inferred: an
+ * open session stays open.
  */
 export const faceSessions = (punches = []) => {
   const ordered = [...punches].filter((punch) => punch?.time).sort((a, b) => new Date(a.time) - new Date(b.time));
-  if (!ordered.length || !ordered.every(isFace)) return null;
-  if (!ordered.every((punch, index) => punch.direction === (index % 2 === 0 ? 'IN' : 'OUT'))) return null;
+  if (!ordered.length || !ordered.every(isFace) || ordered[0].direction !== 'IN') return null;
 
   const sessions = [];
-  let workedMinutes = 0;
-  let breakMinutes = 0;
-  for (let index = 0; index < ordered.length; index += 2) {
-    const start = new Date(ordered[index].time);
-    const end = ordered[index + 1] ? new Date(ordered[index + 1].time) : null;
-    const minutes = end ? minutesBetween(start, end) : null;
-    if (end) workedMinutes += minutes;
-    if (index > 0) breakMinutes += minutesBetween(new Date(ordered[index - 1].time), start);
-    sessions.push({ in: start, out: end, minutes });
+  let current = null;
+  for (const punch of ordered) {
+    const time = new Date(punch.time);
+    if (punch.direction === 'IN') {
+      if (current && !current.out) return null; // two Check Ins in a row: not a session day
+      current = { in: time, out: null, minutes: null };
+      sessions.push(current);
+    } else if (punch.direction === 'OUT') {
+      // Closes the open session, or -- a later OUT in a run -- moves its end.
+      current.out = time;
+      current.minutes = minutesBetween(current.in, time);
+    } else {
+      return null;
+    }
   }
 
-  const open = ordered.length % 2 === 1;
+  let workedMinutes = 0;
+  let breakMinutes = 0;
+  sessions.forEach((session, index) => {
+    if (session.out) workedMinutes += session.minutes;
+    if (index > 0) breakMinutes += minutesBetween(sessions[index - 1].out, session.in);
+  });
+
+  const open = !sessions[sessions.length - 1].out;
   return {
     sessions,
     completedSessions: open ? sessions.length - 1 : sessions.length,

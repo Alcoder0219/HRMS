@@ -104,6 +104,14 @@ test('Check In / Check Out: the chosen action is checked against today before th
   assert.equal(punchTypeMessage(checkedIn, 'IN'), 'You have already checked in.');
   assert.equal(punchTypeMessage(checkedIn, 'OUT'), null);
   assert.equal(punchTypeMessage({ state: 'NOT_STARTED', refusals: { IN: null, OUT: 'NOT_CHECKED_IN' } }, 'OUT'), 'Please check in first.');
+
+  // Without the server's refusals: by the day's state (its latest punch).
+  assert.equal(punchTypeMessage({ state: 'CHECKED_OUT' }, 'IN'), null, 'Check In again after a completed session');
+  assert.equal(punchTypeMessage({ state: 'CHECKED_OUT' }, 'OUT'), 'You have already checked out.');
+  assert.equal(punchTypeMessage({ state: 'CHECKED_IN' }, 'IN'), 'You have already checked in.');
+  assert.equal(punchTypeMessage({ state: 'CHECKED_IN' }, 'OUT'), null);
+  assert.equal(punchTypeMessage({ state: 'NOT_STARTED' }, 'IN'), null);
+  assert.equal(punchTypeMessage({ state: 'NOT_STARTED' }, 'OUT'), 'Please check in first.');
   PUNCH_TYPE_REFUSALS.forEach((code) => assert.notEqual(failureLabel(code), code, `labelled: ${code}`));
 });
 

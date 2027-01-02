@@ -353,12 +353,13 @@ export const PUNCH_TYPE_REFUSAL = {
 /**
  * Whether a chosen punch fits the day. Null when it does.
  *
- * A day of face Check In / Check Out punches (see faceSessions) allows any
- * number of sessions: Check In when no session is open, Check Out only when
- * one is -- never two IN or two OUT in a row.
+ * A day of face punches (see faceSessions) allows any number of sessions, by
+ * its latest punch: no punch or a Check Out -- Check In allowed, Check Out
+ * refused; a Check In -- Check Out allowed, Check In refused. Never two IN or
+ * two OUT in a row.
  *
- * Any other day (one with a biometric, file or manual punch, or an older face
- * day) is computed first-in / last-out, so it keeps that rule: no punch is not
+ * A day with a biometric, file or manual punch is computed first-in /
+ * last-out, so it keeps that rule: no punch is not
  * checked in, one is checked in, two or more is checked out. A new Check In
  * there would be read as the day's check-out, so it is refused. Every punch on
  * the day counts, whatever recorded it.
