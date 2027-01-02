@@ -28,6 +28,8 @@ const faceKioskSchema = new Schema(
     activationCodeHash: { type: String, default: null, select: false },
     activationExpiresAt: { type: Date, default: null },
     tokenHash: { type: String, default: null, select: false },
+    // When the device credential stops working (FACE_KIOSK_SESSION_DAYS after activation).
+    tokenExpiresAt: { type: Date, default: null },
 
     activatedAt: { type: Date, default: null },
     deactivatedAt: { type: Date, default: null },

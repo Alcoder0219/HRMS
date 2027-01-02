@@ -300,6 +300,52 @@ export const reducePunches = (punches = [], { duplicateWindowMinutes = 0 } = {})
   };
 };
 
+const isFace = (punch) => punch?.source === ATTENDANCE_SOURCE.FACE;
+
+/**
+ * Work sessions from face Check In / Check Out punches.
+ *
+ * With face attendance an employee may check in and out several times a day,
+ * each punch chosen and verified; the time between a Check Out and the next
+ * Check In is a break, not work. This reads such a day as its sessions:
+ * IN-OUT pairs in time order, the last one possibly still open.
+ *
+ * Only a day whose punches are ALL face punches that alternate IN, OUT, IN,
+ * OUT... (starting with IN) is read this way. Any other day -- biometric door
+ * swipes, files, manual entries, a mix, or older face days recorded before the
+ * choice existed (IN, OUT, OUT) -- returns null and keeps first-in / last-out,
+ * exactly as before. Nothing is ever inferred: an open session stays open.
+ */
+export const faceSessions = (punches = []) => {
+  const ordered = [...punches].filter((punch) => punch?.time).sort((a, b) => new Date(a.time) - new Date(b.time));
+  if (!ordered.length || !ordered.every(isFace)) return null;
+  if (!ordered.every((punch, index) => punch.direction === (index % 2 === 0 ? 'IN' : 'OUT'))) return null;
+
+  const sessions = [];
+  let workedMinutes = 0;
+  let breakMinutes = 0;
+  for (let index = 0; index < ordered.length; index += 2) {
+    const start = new Date(ordered[index].time);
+    const end = ordered[index + 1] ? new Date(ordered[index + 1].time) : null;
+    const minutes = end ? minutesBetween(start, end) : null;
+    if (end) workedMinutes += minutes;
+    if (index > 0) breakMinutes += minutesBetween(new Date(ordered[index - 1].time), start);
+    sessions.push({ in: start, out: end, minutes });
+  }
+
+  const open = ordered.length % 2 === 1;
+  return {
+    sessions,
+    completedSessions: open ? sessions.length - 1 : sessions.length,
+    workedMinutes,
+    breakMinutes,
+    open,
+    openSince: open ? sessions[sessions.length - 1].in : null,
+    first: ordered[0],
+    last: ordered[ordered.length - 1],
+  };
+};
+
 /**
  * Evaluates one employee-day.
  *
@@ -313,7 +359,7 @@ export const reducePunches = (punches = [], { duplicateWindowMinutes = 0 } = {})
  * @param {boolean} input.onLeave      Approved leave covering this date
  * @param {string}  input.overrideStatus  Manually set status (ON_DUTY, WFH)
  */
-export const evaluateDay = ({
+const gradeDay = ({
   date,
   punches = [],
   shift: assignedShift = null,
@@ -339,9 +385,20 @@ export const evaluateDay = ({
   // The policy is passed through so the shift's length and the day's worked
   // minutes treat the break the same way.
   const window = resolveShiftWindow(date, shift, policy);
-  const { checkIn, checkOut, punchCount, directionConflict, duplicates } = reducePunches(punches, {
+  const reduced = reducePunches(punches, {
     duplicateWindowMinutes: policy.duplicatePunchWindowMinutes,
   });
+  const { punchCount, duplicates } = reduced;
+  let { checkIn, checkOut, directionConflict } = reduced;
+
+  // Face Check In / Check Out sessions: the first IN is the check-in; the last
+  // OUT is the check-out only once no session is open.
+  const sessionLog = faceSessions(punches);
+  if (sessionLog) {
+    checkIn = sessionLog.first;
+    checkOut = sessionLog.open ? null : sessionLog.last;
+    directionConflict = false;
+  }
 
   /**
    * A full day is measured against the roster, capped by policy.
@@ -402,6 +459,31 @@ export const evaluateDay = ({
     // Transposed columns or a mislabelled device feed. Flagged and left at
     // zero rather than quietly counted as a normal day.
     result.anomalies.push('CHECKOUT_BEFORE_CHECKIN');
+  } else if (sessionLog) {
+    /**
+     * Worked (duty) time is the sum of the completed sessions; breaks taken
+     * between them are not work.
+     *
+     * The shift's scheduled break is still treated the way the policy says,
+     * so punching out for it changes nothing compared with not punching:
+     *  - where the break counts as worked, the punched break up to the
+     *    scheduled minutes is credited for grading only (full / half day,
+     *    overtime, comp off) and taken off the stored figure again in
+     *    evaluateDay -- a day graded exactly like first-in / last-out unless
+     *    the breaks ran longer than the schedule;
+     *  - where the break is deducted, only the part not already taken as a
+     *    punched break is deducted, so it is never deducted twice.
+     * One IN/OUT pair comes out exactly as first-in / last-out always did.
+     */
+    const scheduledBreak = shift?.breakMinutes ?? 0;
+    if (policy.countBreakAsWorked) {
+      result.gradingCreditMinutes = Math.min(sessionLog.breakMinutes, scheduledBreak);
+      result.workedMinutes = sessionLog.workedMinutes + result.gradingCreditMinutes;
+    } else {
+      result.workedMinutes = Math.max(0, sessionLog.workedMinutes - Math.max(0, scheduledBreak - sessionLog.breakMinutes));
+    }
+    // The breaks actually taken between sessions, once there were any.
+    if (sessionLog.sessions.length > 1) result.breakMinutes = sessionLog.breakMinutes;
   } else if (checkIn?.time && checkOut?.time) {
     const gross = minutesBetween(new Date(checkIn.time), new Date(checkOut.time));
 
@@ -537,6 +619,16 @@ export const evaluateDay = ({
     }
   }
 
+  return result;
+};
+
+/**
+ * Evaluates one employee-day (see gradeDay). A face session day's worked time
+ * is its duty time: the break credit used for grading is not stored as work.
+ */
+export const evaluateDay = (input) => {
+  const { gradingCreditMinutes = 0, ...result } = gradeDay(input);
+  if (gradingCreditMinutes) result.workedMinutes = Math.max(0, result.workedMinutes - gradingCreditMinutes);
   return result;
 };
 

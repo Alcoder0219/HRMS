@@ -4,28 +4,59 @@ import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
+import Chip from '@mui/material/Chip';
 import CircularProgress from '@mui/material/CircularProgress';
+import Dialog from '@mui/material/Dialog';
+import DialogActions from '@mui/material/DialogActions';
+import DialogContent from '@mui/material/DialogContent';
+import DialogTitle from '@mui/material/DialogTitle';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import CheckIcon from '@mui/icons-material/CheckCircleRounded';
+import CheckInIcon from '@mui/icons-material/LoginRounded';
+import CheckOutIcon from '@mui/icons-material/LogoutRounded';
 import ErrorIcon from '@mui/icons-material/ErrorOutlineRounded';
 
 import BrandMark from '@components/common/BrandMark.jsx';
 import FaceCapture from '@pages/attendance/face/FaceCapture.jsx';
+import authService from '@services/modules/auth.service.js';
 import { kioskService, kioskToken } from '@services/modules/face.service.js';
-import { faceErrorMessage } from '@utils/faceCapture.js';
+import {
+  PUNCH_ACTION_LABELS,
+  PUNCH_TYPE_REFUSALS,
+  faceErrorMessage,
+  formatDuty,
+  locationErrorMessage,
+  locationPermission,
+  readPrecisePosition,
+} from '@utils/faceCapture.js';
+import { formatDate } from '@utils/format.js';
 
 /**
- * The face attendance kiosk: a tablet or laptop fixed at a unit.
+ * The face attendance kiosk: a tablet or laptop at a unit -- including a
+ * shared unit tablet that every approved employee of the unit uses.
  *
  * Nobody signs in. The device is activated once by HR with a one-time code;
- * after that it holds its own device credential and the unit is whatever HR
- * registered it to. Employees press the button, follow the prompts, and see
- * who was recognised and whether it was a check-in or check-out.
+ * after that it holds its own device credential, which identifies the device
+ * and its unit and nothing else. Each employee chooses Check In or Check Out,
+ * follows the prompts, and is identified by face; the punch is saved against
+ * that employee. The device's GPS position must place it at its unit.
+ *
+ * A browser used as a kiosk carries no HRMS login: any found here is signed
+ * out, so the HRMS itself cannot be reached from the shared device.
  */
 
 const RESULT_MS = 6000;
+const EXPIRY_WARNING_MS = 7 * 86_400_000;
+
+const PUNCH_ACTIONS = [
+  { value: 'IN', label: PUNCH_ACTION_LABELS.IN, color: 'success', icon: <CheckInIcon /> },
+  { value: 'OUT', label: PUNCH_ACTION_LABELS.OUT, color: 'error', icon: <CheckOutIcon /> },
+];
+
+/** Ends any HRMS user session in this browser (the refresh cookie). Harmless when there is none. */
+const endUserSession = () => authService.logout().catch(() => undefined);
 
 const Clock = () => {
   const [now, setNow] = useState(new Date());
@@ -45,7 +76,7 @@ const Clock = () => {
   );
 };
 
-const Activation = ({ onActivated }) => {
+const Activation = ({ onActivated, notice }) => {
   const [deviceCode, setDeviceCode] = useState('');
   const [activationCode, setActivationCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -58,6 +89,10 @@ const Activation = ({ onActivated }) => {
     try {
       const result = await kioskService.activate(deviceCode.trim(), activationCode.trim());
       kioskToken.set(result.token);
+      endUserSession();
+      // Ask for location now, while HR is setting the device up, so the
+      // browser's permission prompt never appears during an employee's punch.
+      readPrecisePosition().catch(() => undefined);
       onActivated();
     } catch (rejection) {
       setError(faceErrorMessage(rejection));
@@ -71,8 +106,9 @@ const Activation = ({ onActivated }) => {
       <CardContent component="form" onSubmit={submit}>
         <Stack spacing={2}>
           <Typography variant="h6">Activate this kiosk</Typography>
+          {notice && <Alert severity="warning">{notice}</Alert>}
           <Typography variant="body2" color="text.secondary">
-            Enter the device code and one-time activation code from Attendance → Face Recognition → Kiosk Management.
+            Enter the device code and one-time activation code from Attendance → Face Recognition → Kiosk Management. Allow camera and location when the browser asks.
           </Typography>
           <TextField label="Device code" value={deviceCode} onChange={(event) => setDeviceCode(event.target.value.toUpperCase())} required autoFocus />
           <TextField
@@ -92,11 +128,59 @@ const Activation = ({ onActivated }) => {
   );
 };
 
+/** The device signs itself out; the device code (from Kiosk Management) confirms it. */
+const SignOutDialog = ({ open, onClose, onSignedOut }) => {
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await kioskService.signOut(code.trim());
+      onSignedOut();
+    } catch (rejection) {
+      setError(faceErrorMessage(rejection));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onClose={busy ? undefined : onClose} maxWidth="xs" fullWidth>
+      <form onSubmit={submit}>
+        <DialogTitle>Sign out this device</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            <Typography variant="body2" color="text.secondary">
+              Attendance cannot be marked here until HR issues a new activation code. Enter this device&apos;s code to confirm.
+            </Typography>
+            <TextField label="Device code" value={code} onChange={(event) => setCode(event.target.value.toUpperCase())} required autoFocus />
+            {error && <Alert severity="error">{error}</Alert>}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button type="submit" color="error" variant="contained" disabled={busy || !code.trim()}>
+            Sign out
+          </Button>
+        </DialogActions>
+      </form>
+    </Dialog>
+  );
+};
+
 const FaceKioskPage = () => {
   const [session, setSession] = useState(null);
   const [state, setState] = useState(kioskToken.get() ? 'loading' : 'activate'); // loading | activate | ready | blocked
   const [blocked, setBlocked] = useState(null);
+  const [notice, setNotice] = useState(null);
   const [outcome, setOutcome] = useState(null);
+  const [signingOut, setSigningOut] = useState(false);
   const timer = useRef(null);
 
   const loadSession = useCallback(async () => {
@@ -104,10 +188,13 @@ const FaceKioskPage = () => {
     try {
       const data = await kioskService.session();
       setSession(data);
+      setNotice(null);
       setState('ready');
+      endUserSession();
     } catch (rejection) {
       if (rejection.status === 401) {
         kioskToken.clear();
+        setNotice(rejection.code === 'KIOSK_SESSION_EXPIRED' ? faceErrorMessage(rejection) : null);
         setState('activate');
         return;
       }
@@ -128,10 +215,29 @@ const FaceKioskPage = () => {
     timer.current = setTimeout(() => setOutcome(null), RESULT_MS);
   };
 
-  const start = async () => {
+  // The device's position is read fresh for every punch. With location already
+  // allowed it is read while the face is captured; otherwise first, so the
+  // permission prompt cannot cover the camera.
+  const start = async (punchType) => {
     setOutcome(null);
+    const permission = await locationPermission();
+    if (permission === 'denied') {
+      const message = 'Location is blocked for this site on this device. Allow location in the browser settings, then try again.';
+      show({ ok: false, message });
+      throw new Error(message);
+    }
+    const reading = readPrecisePosition();
+    reading.catch(() => undefined); // handled in complete()
+    if (permission !== 'granted') {
+      try {
+        await reading;
+      } catch (locationError) {
+        show({ ok: false, message: locationErrorMessage(locationError) });
+        throw locationError;
+      }
+    }
     try {
-      return await kioskService.challenge();
+      return { ...(await kioskService.challenge()), reading, punchType };
     } catch (rejection) {
       if (rejection.status === 401 || rejection.status === 403) loadSession();
       show({ ok: false, message: faceErrorMessage(rejection) });
@@ -140,14 +246,32 @@ const FaceKioskPage = () => {
   };
 
   const complete = async (challenge, frames) => {
+    let location;
     try {
-      const result = await kioskService.punch({ challengeId: challenge.challengeId, frames });
+      location = await challenge.reading;
+    } catch (locationError) {
+      show({ ok: false, message: locationErrorMessage(locationError) });
+      return;
+    }
+    try {
+      const result = await kioskService.punch({ challengeId: challenge.challengeId, frames, punchType: challenge.punchType, location });
       show({ ok: true, result });
     } catch (rejection) {
       if (rejection.status === 401 || (rejection.status === 403 && rejection.code === 'KIOSK_INACTIVE')) loadSession();
-      show({ ok: false, message: faceErrorMessage(rejection) });
+      show({ ok: false, refusal: PUNCH_TYPE_REFUSALS.includes(rejection.code), message: faceErrorMessage(rejection) });
     }
   };
+
+  const signedOut = () => {
+    setSigningOut(false);
+    kioskToken.clear();
+    setSession(null);
+    setNotice('This device has been signed out. Ask HR for a new activation code to use it again.');
+    setState('activate');
+  };
+
+  const expiresAt = session?.sessionExpiresAt ? new Date(session.sessionExpiresAt) : null;
+  const expiringSoon = expiresAt && expiresAt - Date.now() < EXPIRY_WARNING_MS;
 
   const unavailable =
     session && (!session.available ? session.unavailableReason ?? 'Face attendance is not available right now.' : !session.unit?.configured ? `Face attendance is not set up for ${session.unit?.name ?? 'this unit'}. Contact HR.` : null);
@@ -168,10 +292,15 @@ const FaceKioskPage = () => {
         </Stack>
         {state === 'ready' && <Clock />}
       </Stack>
+      {state === 'ready' && expiringSoon && (
+        <Alert severity="warning" sx={{ borderRadius: 0 }}>
+          This device&apos;s session ends on {formatDate(expiresAt)}. Ask HR for a new activation code before then.
+        </Alert>
+      )}
 
       <Stack sx={{ justifyContent: 'center', alignItems: 'center', flex: 1, p: { xs: 2, md: 4 } }} spacing={3}>
         {state === 'loading' && <CircularProgress />}
-        {state === 'activate' && <Activation onActivated={loadSession} />}
+        {state === 'activate' && <Activation onActivated={loadSession} notice={notice} />}
         {state === 'blocked' && (
           <Alert severity="error" action={<Button color="inherit" onClick={loadSession}>Retry</Button>} sx={{ maxWidth: 560 }}>
             {blocked}
@@ -181,7 +310,7 @@ const FaceKioskPage = () => {
         {state === 'ready' && !unavailable && (
           <Stack direction={{ xs: 'column', lg: 'row' }} spacing={4} sx={{ alignItems: 'center', width: '100%', maxWidth: 1100 }}>
             <Box sx={{ flex: 1, width: '100%' }}>
-              <FaceCapture large onStart={start} onComplete={complete} startLabel="Mark attendance" />
+              <FaceCapture large onStart={start} onComplete={complete} actions={PUNCH_ACTIONS} />
             </Box>
             <Box sx={{ flex: 1, width: '100%', minHeight: 200 }} aria-live="polite">
               {outcome?.ok && (
@@ -190,19 +319,25 @@ const FaceKioskPage = () => {
                     <Stack spacing={1} sx={{ alignItems: 'center', textAlign: 'center' }}>
                       <CheckIcon sx={{ fontSize: 72 }} />
                       <Typography variant="h4" sx={{ fontWeight: 700 }}>
-                        {outcome.result.punchType === 'IN' ? 'Checked in' : 'Checked out'}
+                        {`${PUNCH_ACTION_LABELS[outcome.result.punchType] ?? 'Attendance'} successful`}
                       </Typography>
                       <Typography variant="h5">{outcome.result.employee?.name}</Typography>
                       <Typography variant="h6">{outcome.result.employee?.code}</Typography>
                       <Typography variant="h6">
                         {new Date(outcome.result.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </Typography>
+                      {outcome.result.today?.workedMinutes > 0 && (
+                        <Typography variant="body1">
+                          {`Worked today: ${formatDuty(outcome.result.today.workedMinutes)}`}
+                          {outcome.result.today.completedSessions > 1 ? ` in ${outcome.result.today.completedSessions} sessions` : ''}
+                        </Typography>
+                      )}
                     </Stack>
                   </CardContent>
                 </Card>
               )}
               {outcome && !outcome.ok && (
-                <Card sx={{ bgcolor: 'error.main', color: 'error.contrastText' }}>
+                <Card sx={{ bgcolor: outcome.refusal ? 'warning.main' : 'error.main', color: outcome.refusal ? 'warning.contrastText' : 'error.contrastText' }}>
                   <CardContent>
                     <Stack spacing={1} sx={{ alignItems: 'center', textAlign: 'center' }}>
                       <ErrorIcon sx={{ fontSize: 64 }} />
@@ -213,13 +348,19 @@ const FaceKioskPage = () => {
               )}
               {!outcome && (
                 <Typography variant="h6" color="text.secondary" align="center">
-                  Press “Mark attendance”, look at the camera and follow the prompts.
+                  Press Check In or Check Out, look at the camera and follow the prompts.
                 </Typography>
               )}
             </Box>
           </Stack>
         )}
+        {(state === 'ready' || state === 'blocked') && (
+          <Button size="small" color="inherit" onClick={() => setSigningOut(true)} sx={{ opacity: 0.6 }}>
+            Sign out this device
+          </Button>
+        )}
       </Stack>
+      <SignOutDialog open={signingOut} onClose={() => setSigningOut(false)} onSignedOut={signedOut} />
     </Box>
   );
 };

@@ -39,4 +39,10 @@ export const punch = asyncHandler(async (req, res) => {
   return ApiResponse.created(res, result, `Attendance ${result.punchType === 'IN' ? 'check-in' : 'check-out'} recorded`);
 });
 
-export default { activate, session, challenge, punch };
+/** The device signs itself out; HR issues a new activation code to bring it back. */
+export const signOut = asyncHandler(async (req, res) => {
+  noStore(res);
+  return ApiResponse.ok(res, await kiosks.signOutDevice(req.kiosk, req.body, req), 'Device signed out');
+});
+
+export default { activate, session, challenge, punch, signOut };

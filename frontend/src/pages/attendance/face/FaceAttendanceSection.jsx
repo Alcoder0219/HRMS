@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Alert from '@mui/material/Alert';
 import AlertTitle from '@mui/material/AlertTitle';
 import Button from '@mui/material/Button';
@@ -17,20 +17,79 @@ import FaceCapture from './FaceCapture.jsx';
 import { useToast } from '@contexts/ToastContext.jsx';
 import { faceService } from '@services/modules/face.service.js';
 import {
+  DAY_STATE_LABELS,
   PUNCH_ACTION_LABELS,
   PUNCH_TYPE_REFUSALS,
+  dutyMinutesNow,
   faceErrorMessage,
+  formatDuty,
   locationErrorMessage,
   locationPermission,
   punchTypeMessage,
   readPrecisePosition,
 } from '@utils/faceCapture.js';
 import { formatDateTime } from '@utils/format.js';
+import { formatAttendanceTime } from '@utils/attendanceTime.js';
 
 const PUNCH_ACTIONS = [
   { value: 'IN', label: PUNCH_ACTION_LABELS.IN, color: 'success', icon: <CheckInIcon /> },
   { value: 'OUT', label: PUNCH_ACTION_LABELS.OUT, color: 'error', icon: <CheckOutIcon /> },
 ];
+
+/**
+ * Today at a glance: where the day stands, time worked so far (running while
+ * checked in), each Check In / Check Out session and the breaks between them.
+ */
+const TodayCard = ({ today }) => {
+  const [now, setNow] = useState(() => Date.now());
+  const running = today?.state === 'CHECKED_IN';
+  useEffect(() => {
+    if (!running) return undefined;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [running, today]);
+
+  if (!today) return null;
+  const state = DAY_STATE_LABELS[today.state] ?? DAY_STATE_LABELS.NOT_STARTED;
+  const sessions = today.sessions ?? [];
+
+  return (
+    <Card variant="outlined">
+      <CardContent>
+        <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
+          <Typography variant="subtitle2">Today</Typography>
+          <Chip size="small" color={state.color} label={state.label} />
+        </Stack>
+        <Typography variant="h5" component="p">
+          {formatDuty(dutyMinutesNow(today, now))}
+        </Typography>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+          Worked today{running ? ', including the session in progress' : ''}. Breaks between sessions are not counted.
+        </Typography>
+        {sessions.length > 0 && (
+          <Stack spacing={0.5} sx={{ mt: 1.5 }}>
+            {sessions.map((session, index) => (
+              <Stack key={`${session.in}-${index}`} direction="row" sx={{ justifyContent: 'space-between' }}>
+                <Typography variant="body2">
+                  {formatAttendanceTime(session.in)} – {session.out ? formatAttendanceTime(session.out) : 'now'}
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  {session.out ? formatDuty(session.minutes) : 'In progress'}
+                </Typography>
+              </Stack>
+            ))}
+            {today.breakMinutes > 0 && (
+              <Typography variant="caption" color="text.secondary">
+                Breaks: {formatDuty(today.breakMinutes)}
+              </Typography>
+            )}
+          </Stack>
+        )}
+      </CardContent>
+    </Card>
+  );
+};
 
 /**
  * Face Attendance: the employee marks attendance on their own phone.
@@ -161,6 +220,8 @@ const FaceAttendanceSection = ({ status, onChanged }) => {
               {error}
             </Alert>
           )}
+
+          {approved && <TodayCard today={status?.today} />}
 
           <Card variant="outlined">
             <CardContent>

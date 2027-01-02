@@ -32,6 +32,7 @@ Object.assign(process.env, {
   // Every request here comes from one address.
   FACE_CAPTURE_RATE_LIMIT_PER_MINUTE: '1000',
   FACE_KIOSK_RATE_LIMIT_PER_MINUTE: '1000',
+  RATE_LIMIT_MAX: '10000',
 });
 
 const mongoose = (await import('mongoose')).default;
@@ -560,30 +561,61 @@ describe('face recognition attendance', { skip: !reachable && 'MongoDB is not re
     await ageLastPunch(people.asha, 10);
     const replay = await call('asha', '/attendance/face/punch', { method: 'POST', body: { ...body, location: gps(north(OIL, 30)) } });
     assert.equal(replay.status, 409, 'refused before the spent challenge is even looked at');
+    // A Check In fits after a Check Out, so this one reaches the spent challenge.
     const replayIn = await call('asha', '/attendance/face/punch', { method: 'POST', body: { ...body, punchType: 'IN' } });
-    assert.equal(replayIn.status, 409);
+    assert.equal(replayIn.status, 400);
+    assert.equal(replayIn.body.code, 'CHALLENGE_INVALID');
     await models.Attendance.updateOne({ employeeId: people.asha._id }, { $pop: { punches: 1 } });
     const spent = await call('asha', '/attendance/face/punch', { method: 'POST', body: { ...body, location: gps(north(OIL, 30)) } });
     assert.equal(spent.status, 400);
     assert.equal(spent.body.code, 'CHALLENGE_INVALID');
   });
 
-  test('24. once checked in and out, another Check In or Check Out is refused; the day is first in, last out', async () => {
-    const out = await mobilePunch('asha', 'asha', gps(north(OIL, 10)), { punchType: 'OUT' });
+  test('24. several Check In / Check Out sessions a day on the phone; worked time is the sessions, not the breaks', async () => {
+    const here = () => gps(north(OIL, 10));
+    const out = await mobilePunch('asha', 'asha', here(), { punchType: 'OUT' });
     assert.equal(out.status, 201, JSON.stringify(out.body));
-    await ageLastPunch(people.asha, 240);
+    assert.equal(out.body.data.today.state, 'CHECKED_OUT');
+    await ageLastPunch(people.asha, 120);
 
-    const again = await mobilePunch('asha', 'asha', gps(north(OIL, 10)), { punchType: 'OUT' });
+    // Two Check Outs in a row: refused.
+    const again = await mobilePunch('asha', 'asha', here(), { punchType: 'OUT' });
     assert.equal(again.status, 409);
     assert.equal(again.body.code, 'ALREADY_CHECKED_OUT');
     assert.equal(again.body.message, 'You have already checked out.');
-    const back = await mobilePunch('asha', 'asha', gps(north(OIL, 10)), { punchType: 'IN' });
-    assert.equal(back.body.code, 'ALREADY_CHECKED_IN', 'not a toggle back to IN');
+
+    // After a Check Out, Check In again: a second session.
+    const back = await mobilePunch('asha', 'asha', here(), { punchType: 'IN' });
+    assert.equal(back.status, 201, JSON.stringify(back.body));
+    assert.equal(back.body.data.punchType, 'IN');
+    assert.equal(back.body.data.today.state, 'CHECKED_IN');
+    await ageLastPunch(people.asha, 60);
+
+    // Two Check Ins in a row: refused.
+    const twice = await mobilePunch('asha', 'asha', here(), { punchType: 'IN' });
+    assert.equal(twice.body.code, 'ALREADY_CHECKED_IN');
+    assert.equal(twice.body.message, 'You have already checked in.');
+
+    const closed = await mobilePunch('asha', 'asha', here(), { punchType: 'OUT' });
+    assert.equal(closed.status, 201, JSON.stringify(closed.body));
 
     const day = await models.Attendance.findOne({ employeeId: people.asha._id }).lean();
-    assert.deepEqual(day.punches.map((punch) => punch.direction), ['IN', 'OUT']);
-    assert.ok(day.checkOutAt > day.checkInAt);
-    assert.ok(day.workedMinutes > 0, 'worked time comes from the existing rules');
+    const [in1, out1, in2, out2] = day.punches.map((punch) => new Date(punch.time));
+    assert.deepEqual(day.punches.map((punch) => punch.direction), ['IN', 'OUT', 'IN', 'OUT'], 'every punch kept, in order');
+    const minutes = (from, to) => Math.round((to - from) / 60_000);
+    assert.equal(day.workedMinutes, minutes(in1, out1) + minutes(in2, out2), 'the sum of the sessions');
+    assert.ok(day.workedMinutes < minutes(in1, out2), 'the break between them is not work');
+    assert.equal(day.breakMinutes, minutes(out1, in2));
+    assert.equal(String(day.checkInAt), String(in1));
+    assert.equal(String(day.checkOutAt), String(out2));
+
+    const today = (await call('asha', '/attendance/face/me')).body.data.today;
+    assert.equal(today.state, 'CHECKED_OUT');
+    assert.equal(today.completedSessions, 2);
+    assert.equal(today.sessions.length, 2);
+    assert.equal(today.workedMinutes, day.workedMinutes);
+    assert.equal(today.breakMinutes, day.breakMinutes);
+    assert.deepEqual(today.refusals, { IN: null, OUT: 'ALREADY_CHECKED_OUT' });
   });
 
   test('25. a locked or HR-corrected day refuses a face punch', async () => {
@@ -653,9 +685,24 @@ describe('face recognition attendance', { skip: !reachable && 'MongoDB is not re
   const kiosk = {};
   const kioskCall = (path, { method = 'GET', body, token = kiosk.token } = {}) =>
     call(null, `/face-kiosk${path}`, { method, body, headers: token ? { 'X-Face-Kiosk': token } : {} });
+  /**
+   * A punch at the kiosk. `options.punchType` picks Check In / Check Out (by
+   * default the one the person's day calls for); `options.location` the
+   * device's position (by default inside Camel Cement's radius; null sends none).
+   */
   const kioskPunch = async (person, options = {}) => {
     const c = (await kioskCall('/challenge', { method: 'POST', body: {} })).body.data;
-    return kioskCall('/punch', { method: 'POST', body: { challengeId: c.challengeId, frames: captureFor(c.steps, person, options) } });
+    let punchType = options.punchType;
+    if (!punchType) {
+      const { facePunchDay } = await import('../services/attendance/attendanceIngest.service.js');
+      const employee = people[person] ? await models.Employee.findById(people[person]._id).lean() : null;
+      punchType = employee && (await facePunchDay(employee)).existing?.punches?.length ? 'OUT' : 'IN';
+    }
+    const location = options.location === undefined ? gps(north(CEMENT, 20)) : options.location;
+    return kioskCall('/punch', {
+      method: 'POST',
+      body: { challengeId: c.challengeId, frames: captureFor(c.steps, person, options), punchType, ...(location ? { location } : {}) },
+    });
   };
 
   test('28. kiosk registration and activation with a one-time code', async () => {
@@ -699,8 +746,7 @@ describe('face recognition attendance', { skip: !reachable && 'MongoDB is not re
     assert.equal(String(day.punches[0].face.kioskId), String(kiosk._id));
 
     // Asha (Camel Oil + Camel Cement on her account) may use it; Dora (warehouse) may not.
-    await models.FaceProfile.updateOne({ employeeId: people.asha._id }, { $set: { lastPunchAt: null } });
-    await ageLastPunch(people.asha, 60);
+    await resetDay(people.asha);
     assert.equal((await kioskPunch('asha')).status, 201);
     const dora = await kioskPunch('dora');
     assert.equal(dora.status, 403);
@@ -1028,7 +1074,9 @@ describe('face recognition attendance', { skip: !reachable && 'MongoDB is not re
     assert.equal(secondOut.body.message, 'You have already checked out.');
     const done = await dayOf();
     assert.deepEqual(done.punches.map((punch) => punch.direction), ['IN', 'OUT']);
-    assert.deepEqual({ in: (await today()).checkedIn, out: (await today()).checkedOut }, { in: true, out: true });
+    const after = await today();
+    assert.equal(after.state, 'CHECKED_OUT');
+    assert.deepEqual(after.refusals, { IN: null, OUT: 'ALREADY_CHECKED_OUT' }, 'Check In again is open; Check Out is not');
 
     // Refusals are logged with the action asked for.
     const refused = await models.FaceAttempt.findOne({ employeeId: people.asha._id, reason: 'ALREADY_CHECKED_OUT' }).lean();
@@ -1064,5 +1112,232 @@ describe('face recognition attendance', { skip: !reachable && 'MongoDB is not re
     assert.equal(days.length, 1, 'one attendance day');
     assert.deepEqual(days[0].punches.map((p) => p.direction), ['IN', 'OUT']);
     assert.equal(days[0].status, 'PRESENT', 'the day is computed by the existing rules');
+  });
+
+  test('41b. several sessions a day at the write: sequence, racing Check Ins after a Check Out, total duty, and biometric days unchanged', async () => {
+    const { ingestFacePunch, punchDaySummary, FACE_PUNCH_OUTCOME } = await import('../services/attendance/attendanceIngest.service.js');
+    const worker = await models.Employee.create({ employeeCode: 'EMP013', firstName: 'Shift', lastName: 'Worker', joiningDate: new Date('2025-01-01') });
+    const face = { deviceType: 'MOBILE', unitId: units.oil._id, matchScore: 0.9, livenessScore: 0.95 };
+    const req = { user: { id: null, tenantId: null } };
+    const at = (hh, mm, ss = 0) => new Date(2026, 11, 15, hh, mm, ss);
+    const punch = (time, punchType) => ingestFacePunch({ employee: worker.toObject(), time, deviceId: 'FACE-MOBILE', face, punchType }, req);
+    const recorded = async (time, punchType) => {
+      const result = await punch(time, punchType);
+      assert.equal(result.outcome, FACE_PUNCH_OUTCOME.RECORDED, `${punchType} at ${time.toTimeString().slice(0, 5)}: ${result.refusal ?? result.outcome}`);
+      return result;
+    };
+
+    // OUT without IN.
+    const orphan = await punch(at(8, 30), 'OUT');
+    assert.equal(orphan.outcome, FACE_PUNCH_OUTCOME.REFUSED);
+    assert.equal(orphan.refusal, 'NOT_CHECKED_IN');
+
+    await recorded(at(9, 0), 'IN');
+    assert.equal((await punch(at(10, 0), 'IN')).refusal, 'ALREADY_CHECKED_IN', 'no two IN in a row');
+    await recorded(at(11, 0), 'OUT');
+    assert.equal((await punch(at(11, 10), 'OUT')).refusal, 'ALREADY_CHECKED_OUT', 'no two OUT in a row');
+
+    // Two Check Ins racing after a Check Out: one session opens.
+    const racing = await Promise.all([punch(at(11, 30), 'IN'), punch(at(11, 30, 20), 'IN')]);
+    assert.deepEqual(racing.map((r) => r.outcome).sort(), [FACE_PUNCH_OUTCOME.RECORDED, FACE_PUNCH_OUTCOME.REFUSED].sort());
+    assert.equal(racing.find((r) => r.outcome === FACE_PUNCH_OUTCOME.REFUSED).refusal, 'ALREADY_CHECKED_IN');
+
+    await recorded(at(13, 30), 'OUT');
+    const open = await recorded(at(14, 0), 'IN');
+    // Forgot to check out (so far): the open session is not closed for them.
+    assert.equal(open.record.status, 'MISSING_PUNCH');
+    assert.equal(open.record.checkOutAt, null, 'no Check Out is made up');
+    assert.ok(open.record.anomalies.includes('NO_CHECKOUT'));
+    const openSummary = punchDaySummary(open.record);
+    assert.equal(openSummary.state, 'CHECKED_IN');
+    assert.equal(String(openSummary.openSince), String(at(14, 0)));
+    assert.equal(openSummary.completedSessions, 2);
+    assert.equal(open.record.workedMinutes, 120 + 120, 'completed sessions count; the open one does not yet');
+
+    const last = await recorded(at(18, 0), 'OUT');
+    const day = last.record;
+    assert.deepEqual(day.punches.map((p) => p.direction), ['IN', 'OUT', 'IN', 'OUT', 'IN', 'OUT']);
+    assert.equal(day.workedMinutes, 480, '2h + 2h + 4h; the 30-minute breaks are not work');
+    assert.equal(day.breakMinutes, 60);
+    assert.equal(day.status, 'PRESENT', 'graded by the existing full-day rule');
+    assert.equal(String(day.checkInAt), String(at(9, 0)));
+    assert.equal(String(day.checkOutAt), String(at(18, 0)));
+    const summary = punchDaySummary(day);
+    assert.equal(summary.state, 'CHECKED_OUT');
+    assert.equal(summary.completedSessions, 3);
+    assert.deepEqual(summary.sessions.map((s) => s.minutes), [120, 120, 240]);
+
+    // A day with a biometric punch keeps first in / last out and its rule.
+    const doorDay = new Date(2026, 11, 16);
+    await models.Attendance.create({
+      employeeId: worker._id,
+      date: doorDay,
+      source: 'BIOMETRIC',
+      punches: [{ time: new Date(2026, 11, 16, 9, 0), source: 'BIOMETRIC', direction: 'IN' }],
+    });
+    const faceIn = await punch(new Date(2026, 11, 16, 9, 30), 'IN');
+    assert.equal(faceIn.refusal, 'ALREADY_CHECKED_IN');
+    const faceOut = await recorded(new Date(2026, 11, 16, 18, 0), 'OUT');
+    assert.equal(faceOut.record.workedMinutes, 540, 'first in to last out, exactly as before');
+    assert.equal((await punch(new Date(2026, 11, 16, 18, 30), 'IN')).refusal, 'ALREADY_CHECKED_IN', 'not a second session on a door-swipe day');
+  });
+
+  /* ------------------------------------------------ shared unit tablet -- */
+
+  /** Registers and activates a shared tablet for Camel Cement; the kiosk helpers then use it. */
+  const newTablet = async (name) => {
+    const created = await call('hr', '/attendance/face/kiosks', { method: 'POST', body: { name, unitId: String(units.cement._id) } });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const activated = await call(null, '/face-kiosk/activate', {
+      method: 'POST',
+      body: { deviceCode: created.body.data.kiosk.deviceCode, activationCode: created.body.data.activationCode },
+    });
+    assert.equal(activated.status, 200, JSON.stringify(activated.body));
+    Object.assign(kiosk, created.body.data.kiosk, { token: activated.body.data.token });
+    return activated.body.data;
+  };
+
+  test('42. shared unit tablet: employees one after another, Check In / Check Out on their own records', async () => {
+    const session = await newTablet('Cement shared tablet');
+    assert.equal(session.kiosk.unit.name, 'Camel Cement');
+    assert.ok(new Date(session.kiosk.sessionExpiresAt) > new Date(), 'the device session has an expiry');
+    for (const forbidden of ['template', 'reviewPhoto', 'tokenHash', 'embedding']) assert.ok(!keysOf(session).has(forbidden));
+    await resetDay(people.asha);
+    await resetDay(people.chidi);
+    const records = async (employee) => models.Attendance.findOne({ employeeId: employee._id }).lean();
+
+    // Check Out before Check In.
+    const early = await kioskPunch('chidi', { punchType: 'OUT' });
+    assert.equal(early.status, 409);
+    assert.equal(early.body.message, 'Please check in first.');
+    assert.equal(await records(people.chidi), null);
+
+    // Two employees check in one after the other on the same tablet.
+    const chidiIn = await kioskPunch('chidi', { punchType: 'IN' });
+    assert.equal(chidiIn.status, 201, JSON.stringify(chidiIn.body));
+    assert.equal(chidiIn.body.data.employee.code, 'EMP003');
+    assert.equal(chidiIn.body.data.punchType, 'IN');
+    const ashaIn = await kioskPunch('asha', { punchType: 'IN' });
+    assert.equal(ashaIn.status, 201, JSON.stringify(ashaIn.body));
+    assert.equal(ashaIn.body.data.employee.code, 'EMP001', 'an additional unit on her account lets her use this unit\'s tablet');
+
+    // Saved against the verified employee, with the tablet as the device and the position checked.
+    const chidiDay = await records(people.chidi);
+    assert.equal(String(chidiDay.employeeId), String(people.chidi._id));
+    assert.equal(chidiDay.punches[0].direction, 'IN');
+    assert.equal(String(chidiDay.punches[0].face.kioskId), String(kiosk._id));
+    assert.equal(chidiDay.punches[0].recordedBy ?? null, null, 'no user account recorded the punch -- the tablet is not an identity');
+    assert.equal(chidiDay.punches[0].location.withinGeofence, true);
+    assert.ok(chidiDay.punches[0].location.distanceMetres <= 150);
+
+    // Duplicate Check In, later, is refused with the message.
+    await ageLastPunch(people.chidi, 30);
+    const again = await kioskPunch('chidi', { punchType: 'IN' });
+    assert.equal(again.status, 409);
+    assert.equal(again.body.message, 'You have already checked in.');
+
+    // Check Out, then a duplicate Check Out.
+    const chidiOut = await kioskPunch('chidi', { punchType: 'OUT' });
+    assert.equal(chidiOut.status, 201, JSON.stringify(chidiOut.body));
+    assert.equal(chidiOut.body.data.punchType, 'OUT');
+    await ageLastPunch(people.chidi, 30);
+    const twice = await kioskPunch('chidi', { punchType: 'OUT' });
+    assert.equal(twice.body.message, 'You have already checked out.');
+    assert.deepEqual((await records(people.chidi)).punches.map((p) => p.direction), ['IN', 'OUT']);
+
+    // Back from a break: Check In again on the tablet opens a second session.
+    const chidiBack = await kioskPunch('chidi', { punchType: 'IN' });
+    assert.equal(chidiBack.status, 201, JSON.stringify(chidiBack.body));
+    assert.equal(chidiBack.body.data.today.state, 'CHECKED_IN');
+    assert.equal(chidiBack.body.data.today.completedSessions, 1);
+    assert.deepEqual((await records(people.chidi)).punches.map((p) => p.direction), ['IN', 'OUT', 'IN']);
+
+    // Not authorised for this unit (Dora: the warehouse only).
+    const dora = await kioskPunch('dora', { punchType: 'IN' });
+    assert.equal(dora.status, 403);
+    assert.equal(dora.body.code, 'UNIT_NOT_AUTHORISED');
+
+    // An unapproved registration is never matched.
+    await models.FaceProfile.updateOne({ employeeId: people.chidi._id }, { $set: { status: 'PENDING_APPROVAL' } });
+    assert.equal((await kioskPunch('chidi', { punchType: 'OUT' })).body.code, 'NOT_RECOGNISED');
+    await models.FaceProfile.updateOne({ employeeId: people.chidi._id }, { $set: { status: 'APPROVED' } });
+
+    // Failed face checks and failed GPS record nothing.
+    const before = (await records(people.asha)).punches.length;
+    assert.equal((await kioskPunch('asha', { punchType: 'OUT', still: true })).body.code, 'LIVENESS_MOTION');
+    assert.equal((await kioskPunch('asha', { punchType: 'OUT', live: 0.2 })).body.code, 'SPOOF_SUSPECTED');
+    assert.equal((await kioskPunch('stranger', { punchType: 'OUT' })).body.code, 'NOT_RECOGNISED');
+    const far = await kioskPunch('asha', { punchType: 'OUT', location: gps(north(CEMENT, 2_000)) });
+    assert.equal(far.body.code, 'OUTSIDE_RADIUS');
+    assert.match(far.body.message, /This device is \d+ m from Camel Cement/);
+    const none = await kioskPunch('asha', { punchType: 'OUT', location: null });
+    assert.equal(none.status, 422, 'a tablet punch carries the device position');
+    assert.equal((await kioskPunch('asha', { punchType: 'OUT', location: gps(north(CEMENT, 20), { accuracy: 900 }) })).body.code, 'LOCATION_INACCURATE');
+    assert.equal((await records(people.asha)).punches.length, before);
+
+    // The action must be chosen at the tablet too.
+    const c = (await kioskCall('/challenge', { method: 'POST', body: {} })).body.data;
+    const unchosen = await kioskCall('/punch', { method: 'POST', body: { challengeId: c.challengeId, frames: captureFor(c.steps, 'asha'), location: gps(north(CEMENT, 20)) } });
+    assert.equal(unchosen.status, 422);
+
+    // Her own phone still works, on the same day and the same rules.
+    await ageLastPunch(people.asha, 30);
+    const phone = await mobilePunch('asha', 'asha', gps(north(OIL, 30)), { punchType: 'OUT' });
+    assert.equal(phone.status, 201, JSON.stringify(phone.body));
+    assert.equal(phone.body.data.deviceType, 'MOBILE');
+    assert.deepEqual((await records(people.asha)).punches.map((p) => p.face.deviceType), ['KIOSK', 'MOBILE']);
+
+    // Failed tablet attempts are in the failed-verification log, with the tablet.
+    const logged = await models.FaceAttempt.findOne({ kioskId: kiosk._id, reason: 'OUTSIDE_RADIUS' }).lean();
+    assert.equal(logged.punchType, 'OUT');
+    assert.ok(logged.distanceMetres > 150);
+  });
+
+  test('43. shared tablet session: expiry, sign-out with the device code, deactivation, reassignment', async () => {
+    await newTablet('Expiring tablet');
+    assert.equal((await kioskCall('/session')).status, 200);
+
+    // Expired: refused, and HR sees it.
+    await models.FaceKiosk.updateOne({ _id: kiosk._id }, { $set: { tokenExpiresAt: new Date(Date.now() - 1000) } });
+    const expired = await kioskCall('/session');
+    assert.equal(expired.status, 401);
+    assert.equal(expired.body.code, 'KIOSK_SESSION_EXPIRED');
+    const listed = (await call('hr', '/attendance/face/kiosks?limit=100')).body.data.find((row) => String(row._id) === String(kiosk._id));
+    assert.equal(listed.sessionExpired, true);
+
+    // A credential without a recorded expiry runs from its activation.
+    await models.FaceKiosk.updateOne({ _id: kiosk._id }, { $set: { tokenExpiresAt: null, activatedAt: new Date(Date.now() - (env.face.kioskSessionDays + 1) * 86_400_000) } });
+    assert.equal((await kioskCall('/session')).body.code, 'KIOSK_SESSION_EXPIRED');
+
+    // HR renews it with a new activation code.
+    const fresh = await call('hr', `/attendance/face/kiosks/${kiosk._id}/activation-code`, { method: 'POST' });
+    const renewed = await call(null, '/face-kiosk/activate', { method: 'POST', body: { deviceCode: kiosk.deviceCode, activationCode: fresh.body.data.activationCode } });
+    kiosk.token = renewed.body.data.token;
+    assert.equal((await kioskCall('/session')).status, 200);
+
+    // Deactivated and reactivated.
+    await call('hr', `/attendance/face/kiosks/${kiosk._id}/deactivate`, { method: 'POST' });
+    assert.equal((await kioskCall('/challenge', { method: 'POST', body: {} })).body.code, 'KIOSK_INACTIVE');
+    await call('hr', `/attendance/face/kiosks/${kiosk._id}/reactivate`, { method: 'POST' });
+
+    // Reassigned to another unit: it now serves that unit (and must be there).
+    const moved = await call('hr', `/attendance/face/kiosks/${kiosk._id}`, { method: 'PATCH', body: { unitId: String(units.oil._id) } });
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.equal((await kioskCall('/session')).body.data.unit.name, 'Camel Oil');
+    assert.equal((await kioskPunch('asha', { punchType: 'IN', location: gps(north(CEMENT, 20)) })).body.code, 'OUTSIDE_RADIUS');
+
+    // Sign-out needs the device code; then the credential is gone.
+    assert.equal((await kioskCall('/sign-out', { method: 'POST', body: { deviceCode: 'WRONG' } })).status, 400);
+    assert.equal((await kioskCall('/session')).status, 200);
+    assert.equal((await kioskCall('/sign-out', { method: 'POST', body: { deviceCode: kiosk.deviceCode } })).status, 200);
+    assert.equal((await kioskCall('/session')).status, 401);
+    const after = (await call('hr', '/attendance/face/kiosks?limit=100')).body.data.find((row) => String(row._id) === String(kiosk._id));
+    assert.equal(after.status, 'PENDING_ACTIVATION', 'waits for HR to issue a new code');
+
+    // The device credential reaches nothing else in the HRMS.
+    const headers = { 'X-Face-Kiosk': renewed.body.data.token };
+    for (const path of ['/attendance/face/me', '/attendance/face/registrations', '/employees', '/attendance']) {
+      assert.equal((await call(null, path, { headers })).status, 401, `${path} is not open to a device`);
+    }
   });
 });

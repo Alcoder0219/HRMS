@@ -184,7 +184,9 @@ const FaceCapture = ({
   };
 
   const busy = phase !== 'idle';
-  const size = large ? { maxWidth: 560 } : { maxWidth: 420 };
+  // Kiosk / tablet: the preview shrinks to the screen's height, so the buttons
+  // under it stay in view on a landscape tablet without scrolling.
+  const size = large ? { maxWidth: 'min(560px, max(280px, calc((100dvh - 300px) * 0.75)))' } : { maxWidth: 420 };
   const chosenAction = actions?.find((action) => action.value === chosen) ?? null;
   const busyLabel = phase === 'preparing' ? 'Preparing…' : 'Please wait…';
 
@@ -304,7 +306,13 @@ const FaceCapture = ({
                   startIcon={busy && chosen === action.value ? <CircularProgress size={18} color="inherit" /> : action.icon}
                   onClick={() => run(action.value)}
                   disabled={disabled || busy || cameraState !== 'ready'}
-                  sx={{ flex: 1, py: 1.25, fontWeight: 600 }}
+                  sx={{
+                    flex: 1,
+                    py: large ? 2.25 : 1.25,
+                    fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                    ...(large ? { fontSize: '1.3rem', '& .MuiButton-startIcon > svg': { fontSize: 30 } } : {}),
+                  }}
                 >
                   {busy && chosen === action.value ? busyLabel : action.label}
                 </Button>

@@ -355,6 +355,8 @@ export const env = {
     challengeTtlSeconds: readInt('FACE_CHALLENGE_TTL_SECONDS', 90),
     failedLogRetentionDays: readInt('FACE_FAILED_LOG_RETENTION_DAYS', 180),
     kioskRateLimitPerMinute: readInt('FACE_KIOSK_RATE_LIMIT_PER_MINUTE', 60),
+    // How long a kiosk / shared tablet stays signed in after activation; then HR issues a new code.
+    kioskSessionDays: readInt('FACE_KIOSK_SESSION_DAYS', 30),
     captureRateLimitPerMinute: readInt('FACE_CAPTURE_RATE_LIMIT_PER_MINUTE', 30),
   },
 

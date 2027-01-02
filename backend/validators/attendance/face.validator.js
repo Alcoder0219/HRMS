@@ -79,26 +79,43 @@ export const assistedRegisterSchema = {
   }),
 };
 
+// The action the employee chose: Check In or Check Out.
+const punchType = Joi.string()
+  .valid('IN', 'OUT')
+  .required()
+  .messages({ 'any.required': 'Choose Check In or Check Out.', 'any.only': 'Choose Check In or Check Out.' });
+
+const punchLocation = Joi.object({
+  latitude: Joi.number().min(-90).max(90).required(),
+  longitude: Joi.number().min(-180).max(180).required(),
+  accuracy: Joi.number().min(0).max(100_000).required(),
+  timestamp: Joi.number().integer().min(0).required(),
+});
+
 export const mobilePunchSchema = {
   body: Joi.object({
     ...capture,
-    // The action the employee chose: Check In or Check Out.
-    punchType: Joi.string()
-      .valid('IN', 'OUT')
-      .required()
-      .messages({ 'any.required': 'Choose Check In or Check Out.', 'any.only': 'Choose Check In or Check Out.' }),
-    location: Joi.object({
-      latitude: Joi.number().min(-90).max(90).required(),
-      longitude: Joi.number().min(-180).max(180).required(),
-      accuracy: Joi.number().min(0).max(100_000).required(),
-      timestamp: Joi.number().integer().min(0).required(),
-    })
+    punchType,
+    location: punchLocation
       .required()
       .messages({ 'any.required': 'Your location is required. Turn on location and allow this site to use it.' }),
   }),
 };
 
-export const kioskPunchSchema = { body: Joi.object(capture) };
+/** A kiosk / shared tablet punch: the chosen action and the device's own GPS position. */
+export const kioskPunchSchema = {
+  body: Joi.object({
+    ...capture,
+    punchType,
+    location: punchLocation
+      .required()
+      .messages({ 'any.required': 'This device\'s location is required. Turn on location and allow this site to use it.' }),
+  }),
+};
+
+export const kioskSignOutSchema = {
+  body: Joi.object({ deviceCode: Joi.string().trim().max(40).required().messages({ 'any.required': 'Enter the device code to sign out.' }) }),
+};
 
 export const listRegistrationsSchema = {
   query: Joi.object({
@@ -175,6 +192,7 @@ export default {
   assistedRegisterSchema,
   mobilePunchSchema,
   kioskPunchSchema,
+  kioskSignOutSchema,
   listRegistrationsSchema,
   reviewSchema,
   reasonedReviewSchema,

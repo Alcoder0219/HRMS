@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 
 import mongoose from 'mongoose';
 
+import env from '../../config/env.js';
 import ApiError from '../../utils/ApiError.js';
 import FaceKiosk from '../../models/face/faceKiosk.model.js';
 import FaceAttempt from '../../models/face/faceAttempt.model.js';
@@ -22,6 +23,11 @@ import { isUnitConfigured } from './faceAttendance.service.js';
  * on the kiosk sends `X-Face-Kiosk: <kioskId>.<secret>` with every request.
  * Only hashes are stored. Issuing a new code, or revoking, cuts off whatever
  * device held the old secret.
+ *
+ * The same kiosk serves as a shared unit tablet: the credential identifies
+ * and authorises the device only -- never an employee. It expires
+ * FACE_KIOSK_SESSION_DAYS after activation, and the device can sign itself
+ * out; either way HR issues a new activation code to bring it back.
  */
 
 const STATUS = FACE_KIOSK_STATUS;
@@ -30,6 +36,18 @@ const ACTIVATION_TTL_MS = 24 * 60 * 60 * 1000;
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 const sha256 = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
+
+const sessionLifetimeMs = () => Math.max(1, env.face.kioskSessionDays) * 86_400_000;
+
+/**
+ * When the kiosk's credential stops working, or null if it holds none. A
+ * credential issued before expiry was recorded runs from its activation.
+ */
+const sessionExpiresAt = (kiosk) => {
+  if (kiosk.status === STATUS.PENDING_ACTIVATION || kiosk.status === STATUS.REVOKED) return null;
+  if (kiosk.tokenExpiresAt) return new Date(kiosk.tokenExpiresAt);
+  return kiosk.activatedAt ? new Date(new Date(kiosk.activatedAt).getTime() + sessionLifetimeMs()) : null;
+};
 
 const randomCode = (length) =>
   Array.from({ length }, () => CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)]).join('');
@@ -45,9 +63,12 @@ const present = (kiosk) => {
   const plain = kiosk.toObject ? kiosk.toObject() : kiosk;
   delete plain.activationCodeHash;
   delete plain.tokenHash;
+  const expiresAt = sessionExpiresAt(plain);
   return {
     ...plain,
     unitConfigured: plain.unitId && typeof plain.unitId === 'object' ? isUnitConfigured(plain.unitId) : null,
+    sessionExpiresAt: expiresAt,
+    sessionExpired: Boolean(expiresAt && expiresAt <= new Date()),
   };
 };
 
@@ -80,6 +101,7 @@ const issueCode = (kiosk) => {
   kiosk.activationCodeHash = sha256(`${kiosk._id}|${code}`);
   kiosk.activationExpiresAt = new Date(Date.now() + ACTIVATION_TTL_MS);
   kiosk.tokenHash = null;
+  kiosk.tokenExpiresAt = null;
   kiosk.status = STATUS.PENDING_ACTIVATION;
   return code;
 };
@@ -178,7 +200,7 @@ export const revokeKiosk = (id, req) =>
     from: [STATUS.PENDING_ACTIVATION, STATUS.ACTIVE, STATUS.INACTIVE],
     to: STATUS.REVOKED,
     action: 'REVOKED',
-    set: { revokedAt: new Date(), tokenHash: null, activationCodeHash: null, activationExpiresAt: null },
+    set: { revokedAt: new Date(), tokenHash: null, tokenExpiresAt: null, activationCodeHash: null, activationExpiresAt: null },
   });
 
 /** The kiosk's recent attempts and today's totals. */
@@ -230,6 +252,7 @@ export const activateDevice = async ({ deviceCode, activationCode }, req) => {
   const secret = crypto.randomBytes(32).toString('base64url');
   Object.assign(kiosk, {
     tokenHash: sha256(secret),
+    tokenExpiresAt: new Date(Date.now() + sessionLifetimeMs()),
     activationCodeHash: null,
     activationExpiresAt: null,
     status: STATUS.ACTIVE,
@@ -268,6 +291,12 @@ export const authenticateDevice = async (header, req) => {
   if (kiosk.status !== STATUS.ACTIVE) {
     throw new FaceError(FACE_FAILURE.KIOSK_INACTIVE, 'This kiosk has been deactivated. Contact HR.', { status: 403 });
   }
+  const expiresAt = sessionExpiresAt(kiosk);
+  if (!expiresAt || expiresAt <= new Date()) {
+    throw new FaceError(FACE_FAILURE.KIOSK_SESSION_EXPIRED, 'This device\'s session has expired. Ask HR for a new activation code.', {
+      status: 401,
+    });
+  }
 
   // Seen-at is a heartbeat, not an audit: written at most once a minute.
   if (!kiosk.lastSeenAt || Date.now() - kiosk.lastSeenAt > 60_000) {
@@ -279,6 +308,31 @@ export const authenticateDevice = async (header, req) => {
   return kiosk;
 };
 
+/**
+ * The device signs itself out: its credential is destroyed at once and it
+ * waits, like a new kiosk, for HR to issue an activation code. The device code
+ * must be typed to confirm, so a passer-by cannot take a shared tablet offline
+ * with one tap.
+ */
+export const signOutDevice = async (kiosk, { deviceCode }, req) => {
+  if (String(deviceCode ?? '').trim().toUpperCase() !== kiosk.deviceCode) {
+    throw ApiError.badRequest('That is not this device\'s code. The device code is shown in Kiosk Management.');
+  }
+  await FaceKiosk.updateOne(
+    { _id: kiosk._id },
+    { $set: { tokenHash: null, tokenExpiresAt: null, activationCodeHash: null, activationExpiresAt: null, status: STATUS.PENDING_ACTIVATION } },
+  );
+  await recordAudit({
+    req: { ip: req.ip, id: req.id, get: (name) => req.get(name), user: { id: null, tenantId: kiosk.tenantId } },
+    entity: 'FaceKiosk',
+    entityId: kiosk._id,
+    entityLabel: `${kiosk.deviceCode} ${kiosk.name}`,
+    action: AUDIT_ACTIONS.STATUS_CHANGE,
+    metadata: { action: 'SIGNED_OUT', status: STATUS.PENDING_ACTIVATION },
+  });
+  return { signedOut: true };
+};
+
 /** What the kiosk screen shows about itself. */
 export const kioskSession = async (kiosk) => {
   const unit = await Unit.findById(kiosk.unitId).lean();
@@ -287,6 +341,7 @@ export const kioskSession = async (kiosk) => {
     name: kiosk.name,
     deviceCode: kiosk.deviceCode,
     unit: unit ? { id: String(unit._id), name: unit.name, configured: isUnitConfigured(unit) } : null,
+    sessionExpiresAt: sessionExpiresAt(kiosk),
   };
 };
 
@@ -301,5 +356,6 @@ export default {
   kioskActivity,
   activateDevice,
   authenticateDevice,
+  signOutDevice,
   kioskSession,
 };
