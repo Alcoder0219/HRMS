@@ -29,6 +29,7 @@ export const recordAttempt = async (entry, req) => {
         match: round(entry.scores?.match),
         liveness: round(entry.scores?.liveness),
         faces: entry.scores?.faces ?? null,
+        turn: round(entry.scores?.turn),
       },
       ip: req?.ip ?? null,
       userAgent: req?.get?.('User-Agent')?.slice(0, 300) ?? null,

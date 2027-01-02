@@ -18,9 +18,22 @@ export const FACE_CONSENT_TEXT = [
 
 export const STEP_PROMPTS = {
   CENTER: 'Look straight at the camera',
-  LEFT: 'Slowly turn your head to your LEFT',
-  RIGHT: 'Slowly turn your head to your RIGHT',
+  LEFT: 'Turn your head to your LEFT',
+  RIGHT: 'Turn your head to your RIGHT',
 };
+
+/** A "look at the camera" step after a turn says so: turning back is the movement asked for. */
+export const RETURN_PROMPT = 'Now look back at the camera';
+
+/** The prompt for a step of the challenge, by its position. */
+export const stepPrompt = (step, stepIndex = 0) => {
+  if (!step) return 'Hold still';
+  if (step === 'CENTER' && stepIndex > 0) return RETURN_PROMPT;
+  return STEP_PROMPTS[step] ?? 'Hold still';
+};
+
+/** The line under the Start button, before a capture. */
+export const CAPTURE_EXPLAINER = 'When you start, look at the camera, turn your head once to the side shown, then look back. It takes about 5 seconds.';
 
 /** Frames are scaled to this width -- enough detail for the models, small enough to send. */
 export const CAPTURE_WIDTH = 480;
@@ -28,24 +41,41 @@ export const JPEG_QUALITY = 0.8;
 /** Matches the API's per-frame cap (backend/validators/attendance/face.validator.js). */
 export const MAX_FRAME_BASE64 = 180_000;
 
-/** Time to read a prompt before its frames are taken, and the gap between frames. */
-export const SETTLE_MS = 1100;
+/**
+ * How long a prompt shows before its first frame. The opening step is short --
+ * the face is already in the oval from the preview. A turn gets time to read
+ * the side and move; turning back needs a little less.
+ */
+export const OPENING_SETTLE_MS = 700;
+export const TURN_SETTLE_MS = 1100;
+export const RETURN_SETTLE_MS = 900;
+/** Gap between frames; turn frames are spread wider so an unhurried turn is still caught at its widest. */
 export const FRAME_GAP_MS = 380;
+export const TURN_FRAME_GAP_MS = 450;
+
+const settleFor = (step, stepIndex) => {
+  if (stepIndex === 0) return OPENING_SETTLE_MS;
+  return step === 'CENTER' ? RETURN_SETTLE_MS : TURN_SETTLE_MS;
+};
 
 /**
- * When to take each frame for a challenge: `[{ stepIndex, step, atMs }]`,
- * `atMs` counted from the start of the capture.
+ * When to take each frame for a challenge: `[{ stepIndex, step, promptAtMs, atMs }]`,
+ * both times counted from the start of the capture. `promptAtMs` is when the
+ * step's prompt appears (the same for every frame of a step).
  */
 export const captureSchedule = (steps = [], framesPerStep = {}) => {
   const schedule = [];
   let clock = 0;
   steps.forEach((step, stepIndex) => {
-    clock += SETTLE_MS;
+    const promptAtMs = clock;
+    clock += settleFor(step, stepIndex);
     const count = framesPerStep[step] ?? 2;
+    const gap = step === 'CENTER' ? FRAME_GAP_MS : TURN_FRAME_GAP_MS;
     for (let i = 0; i < count; i += 1) {
-      schedule.push({ stepIndex, step, atMs: clock });
-      clock += FRAME_GAP_MS;
+      if (i > 0) clock += gap;
+      schedule.push({ stepIndex, step, promptAtMs, atMs: clock });
     }
+    // The next prompt appears as soon as this step's last frame is taken.
   });
   return schedule;
 };
@@ -103,6 +133,21 @@ export const faceErrorMessage = (rejection) => {
   // The server hides the text of 5xx errors, so name this one here.
   if (rejection.code === 'FACE_UNAVAILABLE') return 'Face recognition is not available on the server right now. Please contact HR or IT.';
   return rejection.message || 'Something went wrong. Please try again.';
+};
+
+/**
+ * Whether this site may already read the location: 'granted', 'denied' or
+ * 'prompt' -- or null where the browser cannot say. Lets a punch read GPS
+ * alongside the face capture when no permission dialog can interrupt it.
+ */
+export const locationPermission = async () => {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.permissions?.query) return null;
+    const { state } = await navigator.permissions.query({ name: 'geolocation' });
+    return state ?? null;
+  } catch {
+    return null;
+  }
 };
 
 /**

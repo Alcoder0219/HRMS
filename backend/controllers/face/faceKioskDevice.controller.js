@@ -21,6 +21,7 @@ export const activate = asyncHandler(async (req, res) => {
 
 export const session = asyncHandler(async (req, res) => {
   noStore(res);
+  engine.preload();
   const state = engine.availability();
   return ApiResponse.ok(res, { ...(await kiosks.kioskSession(req.kiosk)), available: state.available, unavailableReason: state.reason });
 });
@@ -28,6 +29,7 @@ export const session = asyncHandler(async (req, res) => {
 export const challenge = asyncHandler(async (req, res) => {
   noStore(res);
   engine.assertAvailable();
+  engine.preload();
   return ApiResponse.ok(res, await verification.createChallenge({ purpose: 'ATTEND', subject: `kiosk:${req.kiosk._id}` }));
 });
 

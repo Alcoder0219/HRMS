@@ -50,6 +50,8 @@ const faceAttemptSchema = new Schema(
       match: { type: Number, default: null },
       liveness: { type: Number, default: null },
       faces: { type: Number, default: null },
+      // Measured head turn on a failed head-turn check (FACE_MIN_YAW_DELTA units).
+      turn: { type: Number, default: null },
     },
 
     ip: { type: String, default: null },

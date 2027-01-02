@@ -94,12 +94,15 @@ export const FRAMES_PER_STEP = { CENTER: 2, LEFT: 3, RIGHT: 3 };
 const MAX_FRAMES = 14;
 
 /**
- * Issues a challenge. `subject` binds it: `user:<id>` or `kiosk:<id>`. The
- * head-turn order is random, the sequence opens and closes facing the camera.
+ * Issues a challenge. `subject` binds it: `user:<id>` or `kiosk:<id>`.
+ *
+ * Look at the camera, turn the head once to a side chosen at random, look back.
+ * One turn is as hard to replay as two: a recorded video matches a random side
+ * half the time, exactly as it matched a random order of two turns, and a photo
+ * cannot turn at all. It takes a third less time and half the head movement.
  */
 export const createChallenge = async ({ purpose, subject }) => {
-  const turns = crypto.randomInt(2) === 0 ? ['LEFT', 'RIGHT'] : ['RIGHT', 'LEFT'];
-  const steps = ['CENTER', ...turns, 'CENTER'];
+  const steps = ['CENTER', crypto.randomInt(2) === 0 ? 'LEFT' : 'RIGHT', 'CENTER'];
   const challenge = await FaceChallenge.create({
     purpose,
     subject,
@@ -189,24 +192,31 @@ export const evaluateCapture = async (challenge, frames) => {
   }
 
   /* --- frontal frames ---------------------------------------------------- */
-  const frontal = analysed.filter((entry) => entry.step === CHALLENGE_STEPS.CENTER);
-  if (frontal.some((entry) => !entry.face)) {
-    throw new FaceError(FACE_FAILURE.NO_FACE, 'No face was detected. Face the camera in good light and try again.', { scores: { faces: 0 } });
-  }
-  if (frontal.some((entry) => entry.face.box[2] < env.face.minFacePixels)) {
-    throw new FaceError(FACE_FAILURE.FACE_TOO_SMALL, 'Your face is too far from the camera. Move closer and try again.');
-  }
-  if (frontal.some((entry) => Math.abs(entry.yaw) > MAX_FRONTAL_YAW)) {
+  // Each "look at the camera" step needs at least one usable frame: a face,
+  // close enough, facing the camera. A frame caught while the person was still
+  // settling (or turning back) is left out of recognition rather than failing
+  // the whole attempt -- it is a quality gate, not a liveness test, and every
+  // liveness and identity check below runs unchanged on what is kept.
+  const usable = (entry) => entry.face && entry.face.box[2] >= env.face.minFacePixels && Math.abs(entry.yaw) <= MAX_FRONTAL_YAW;
+  const centreSteps = [...challenge.steps.entries()].filter(([, step]) => step === CHALLENGE_STEPS.CENTER).map(([index]) => index);
+  for (const stepIndex of centreSteps) {
+    const taken = analysed.filter((entry) => entry.stepIndex === stepIndex);
+    if (taken.some(usable)) continue;
+    if (!taken.length) {
+      throw new FaceError(FACE_FAILURE.NO_FACE, 'The camera capture was incomplete. Please try again.', { status: 400 });
+    }
+    if (!taken.some((entry) => entry.face)) {
+      throw new FaceError(FACE_FAILURE.NO_FACE, 'No face was detected. Face the camera in good light and try again.', { scores: { faces: 0 } });
+    }
+    if (!taken.some((entry) => entry.face && entry.face.box[2] >= env.face.minFacePixels)) {
+      throw new FaceError(FACE_FAILURE.FACE_TOO_SMALL, 'Your face is too far from the camera. Move closer and try again.');
+    }
     throw new FaceError(FACE_FAILURE.NOT_FRONTAL, 'Look straight at the camera when asked, then try again.');
   }
+  const frontal = analysed.filter((entry) => entry.step === CHALLENGE_STEPS.CENTER && usable(entry));
 
-  const firstIndex = challenge.steps.indexOf(CHALLENGE_STEPS.CENTER);
-  const lastIndex = challenge.steps.lastIndexOf(CHALLENGE_STEPS.CENTER);
-  const opening = frontal.filter((entry) => entry.stepIndex === firstIndex);
-  const closing = frontal.filter((entry) => entry.stepIndex === lastIndex);
-  if (!opening.length || !closing.length) {
-    throw new FaceError(FACE_FAILURE.NO_FACE, 'The camera capture was incomplete. Please try again.', { status: 400 });
-  }
+  const firstIndex = centreSteps[0];
+  const lastIndex = centreSteps[centreSteps.length - 1];
 
   /* --- active challenge: the head must actually turn --------------------- */
   const centreYaw = average(frontal.map((entry) => entry.yaw));
@@ -218,6 +228,9 @@ export const evaluateCapture = async (challenge, frames) => {
       throw new FaceError(
         FACE_FAILURE.LIVENESS_MOTION,
         `Liveness check failed: we could not see you turn your head to the ${turnLabel[step]}. Follow the prompts and try again.`,
+        // How far the head did turn (same units as FACE_MIN_YAW_DELTA): what
+        // threshold tuning needs, and no biometric data.
+        { scores: { turn: Number.isFinite(turned) ? Math.round(turned * 1000) / 1000 : null } },
       );
     }
   }
