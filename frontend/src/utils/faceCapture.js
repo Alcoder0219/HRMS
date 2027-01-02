@@ -139,12 +139,47 @@ export const PUNCH_TYPE_REFUSALS = ['ALREADY_CHECKED_IN', 'ALREADY_CHECKED_OUT',
  */
 export const punchTypeMessage = (today, punchType) => {
   if (!today) return null;
+  // The server says which action each button would be refused with; several
+  // Check In / Check Out sessions a day are allowed, in turn.
+  if (today.refusals) return PUNCH_TYPE_REFUSAL_MESSAGES[today.refusals[punchType]] ?? null;
   if (punchType === 'IN' && today.checkedIn) return 'You have already checked in.';
   if (punchType === 'OUT') {
     if (!today.checkedIn) return 'Please check in first.';
     if (today.checkedOut) return 'You have already checked out.';
   }
   return null;
+};
+
+/** The server's refusal codes as the sentences people see. */
+export const PUNCH_TYPE_REFUSAL_MESSAGES = {
+  ALREADY_CHECKED_IN: 'You have already checked in.',
+  ALREADY_CHECKED_OUT: 'You have already checked out.',
+  NOT_CHECKED_IN: 'Please check in first.',
+};
+
+/** Where today stands (`today.state`). */
+export const DAY_STATE_LABELS = {
+  NOT_STARTED: { label: 'Not started', color: 'default' },
+  CHECKED_IN: { label: 'Checked in', color: 'success' },
+  CHECKED_OUT: { label: 'Checked out', color: 'default' },
+};
+
+/** Minutes as "8h 05m". */
+export const formatDuty = (minutes) => {
+  const total = Math.max(0, Math.round(minutes ?? 0));
+  return `${Math.floor(total / 60)}h ${String(total % 60).padStart(2, '0')}m`;
+};
+
+/**
+ * Time worked today so far: the completed sessions as computed by the server,
+ * plus the open session's running time while checked in. Breaks between
+ * sessions are never counted.
+ */
+export const dutyMinutesNow = (today, now = Date.now()) => {
+  if (!today) return 0;
+  const completed = today.workedMinutes ?? 0;
+  if (today.state !== 'CHECKED_IN' || !today.openSince) return completed;
+  return completed + Math.max(0, Math.floor((now - new Date(today.openSince).getTime()) / 60_000));
 };
 
 /** A rejected API call as a sentence. */

@@ -23,6 +23,7 @@ import {
   ingestFacePunch,
   facePunchDay,
   punchTypeRefusal,
+  punchDaySummary,
   FACE_PUNCH_OUTCOME,
   PUNCH_TYPE_REFUSAL,
 } from '../attendance/attendanceIngest.service.js';
@@ -293,6 +294,8 @@ const confirmation = ({ employee, unit, result, now, deviceType, matchScore }) =
     checkInAt: result.record?.checkInAt ?? null,
     checkOutAt: result.record?.checkOutAt ?? null,
   },
+  // The day after this punch: state, sessions, time worked, breaks.
+  today: punchDaySummary(result.record, result.day),
   confidence: Math.round(matchScore * 100) / 100,
 });
 
@@ -593,16 +596,9 @@ export const myStatus = async (req) => {
   let units = [];
   let today = null;
   if (employee) {
-    // Today's attendance, as Check In / Check Out read it (first punch in, last out).
+    // Today's attendance as Check In / Check Out reads it: state, sessions, time worked.
     const { day, existing } = await facePunchDay(employee);
-    const count = existing?.punches?.length ?? 0;
-    today = {
-      attendanceDate: day,
-      checkedIn: count > 0,
-      checkedOut: count > 1,
-      checkInAt: existing?.checkInAt ?? null,
-      checkOutAt: existing?.checkOutAt ?? null,
-    };
+    today = punchDaySummary(existing, day);
     const ids = await eligibleUnitIds(employee);
     const found = await Unit.find({ _id: { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) }, tenantId }).lean();
     units = found.map((unit) => ({

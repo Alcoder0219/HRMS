@@ -44,9 +44,10 @@ phone / kiosk browser                      hrms-backend (Cloud Run, same service
                                                encrypted template
                                             8. geofence (Haversine): phone against the employee's
                                                units; kiosk/tablet against its own unit
-                                            9. the employee's choice -- Check In only if the shift
-                                               day has no punch, Check Out only if it has exactly
-                                               one (written atomically); phone and kiosk alike
+                                            9. the employee's choice -- Check In only when no
+                                               session is open, Check Out only when one is; any
+                                               number of sessions a day (written atomically);
+                                               phone and kiosk alike
                                            10. existing attendance pipeline (shift day, hold rules,
                                                recompute) — source FACE, device MOBILE/KIOSK
 ```
@@ -108,6 +109,18 @@ Verified in the browser test: a still photo in front of the camera was refused a
 Opening `/face-kiosk` on a device signs out any HRMS user session in that browser, so a login left behind during setup cannot be reached from the shared tablet. Location permission is requested at activation, so the browser prompt never interrupts an employee's punch.
 
 Kiosk endpoints are rate-limited per IP (60/min) and activation to 10 failures per 15 min.
+
+### Several Check In / Check Out sessions a day
+
+An employee may check in and out several times a day (09:00 IN, 11:00 OUT, 11:30 IN, 13:30 OUT, 14:00 IN, 18:00 OUT), on the phone or a tablet. Every punch is kept, in time order.
+
+- **Sequence (server-enforced):** Check In only when no session is open; Check Out only when one is; never two IN or two OUT in a row; Check Out with no Check In is refused. Messages: "You have already checked in." / "You have already checked out." / "Please check in first." The write is guarded on the day's punch count, so double taps and concurrent requests record one punch; the 2-minute duplicate window and per-person gate still apply.
+- **Duty time** = the sum of each Check Out minus its Check In (8h in the example); breaks between sessions are not counted. It is stored as the day's worked minutes, with the breaks taken as its break minutes.
+- **Grading keeps the company policy.** Full day, half day, overtime and comp off use the existing bars and shift. The shift's scheduled break is treated as the policy says (`countBreakAsWorked`): where it counts as worked (the default, and production), a punched break up to the scheduled minutes is credited for grading only, so punching out for the scheduled lunch grades the day exactly as not punching it; only break time beyond the schedule counts against the day. Where the break is deducted, only the part not already taken as a punched break is deducted. Late comes from the first Check In, early going from the last Check Out.
+- **An open session is never closed for the employee.** A day whose last punch is a Check In is a missing punch (`NO_CHECKOUT`), its completed sessions counted; HR corrects it through regularization or Edit Attendance as before.
+- **Which days:** only a day whose punches are all face punches alternating IN, OUT, IN... starting with IN. Any other day -- biometric, file, manual, mixed with face, or an older face day -- is graded first in / last out exactly as before, and keeps the one-cycle rule (a Check In there would become the day's check-out, so it is refused). No stored data changes; no migration.
+- **Night shifts** use the existing shift-day rule, so sessions after midnight stay on the day the shift began. Without a night shift, a session left open at midnight is not carried into the next day (the next day starts Not started).
+- **Status** (`GET /attendance/face/me` → `today`): `state` NOT_STARTED / CHECKED_IN / CHECKED_OUT, `sessions`, `completedSessions`, `workedMinutes`, `breakMinutes`, `openSince`, and `refusals` (the code each button would be refused with). The phone shows it under **Today**, with the running total while checked in; a punch result carries the same `today`.
 
 ## 3. Registration and approval
 
@@ -220,5 +233,6 @@ A failed head turn now logs how far the head did turn (`scores.turn`, same units
 ## 9. Tests
 
 - `backend/tests/faceAttendance.test.js` — 37 HTTP integration tests (engine mocked): registration rules, approvals, geofence, unit eligibility, IN/OUT, duplicates, locked days, challenge replay, kiosk lifecycle and 1:N matching, unit-scoped access, logs with no biometric data.
+- `backend/tests/faceMultiSession.test.js` — several sessions a day: duty time, break exclusion, grading against the existing bars, open sessions, night shifts, the sequence rule, and biometric / mixed / older face days graded exactly as before.
 - `backend/tests/faceEngine.test.js` — geometry, encryption and tamper detection, and a real-model smoke test (skipped when models are absent).
 - `frontend/tests/faceCapture.test.js` — capture timing and user-facing messages.

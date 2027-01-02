@@ -26,6 +26,7 @@ import {
   PUNCH_ACTION_LABELS,
   PUNCH_TYPE_REFUSALS,
   faceErrorMessage,
+  formatDuty,
   locationErrorMessage,
   locationPermission,
   readPrecisePosition,
@@ -325,6 +326,12 @@ const FaceKioskPage = () => {
                       <Typography variant="h6">
                         {new Date(outcome.result.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </Typography>
+                      {outcome.result.today?.workedMinutes > 0 && (
+                        <Typography variant="body1">
+                          {`Worked today: ${formatDuty(outcome.result.today.workedMinutes)}`}
+                          {outcome.result.today.completedSessions > 1 ? ` in ${outcome.result.today.completedSessions} sessions` : ''}
+                        </Typography>
+                      )}
                     </Stack>
                   </CardContent>
                 </Card>

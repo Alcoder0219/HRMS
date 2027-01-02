@@ -5,7 +5,7 @@ import attendanceRepository from '../../repositories/attendance/attendance.repos
 import employeeRepository from '../../repositories/employee/employee.repository.js';
 import Employee from '../../models/employee/employee.model.js';
 import Shift from '../../models/organization/shift.model.js';
-import { startOfDay, attributeShiftDay } from '../../helpers/attendanceRules.helper.js';
+import { startOfDay, attributeShiftDay, faceSessions } from '../../helpers/attendanceRules.helper.js';
 import { parseWorkbook, buildWorkbook } from '../../helpers/excel.helper.js';
 import { recordAudit } from '../../helpers/audit.helper.js';
 import { employeeUnitFilter } from '../../helpers/unitScope.helper.js';
@@ -351,19 +351,76 @@ export const PUNCH_TYPE_REFUSAL = {
 };
 
 /**
- * Whether a chosen punch fits the day, under the rules the day is computed by
- * (first punch in, last punch out): a day with no punch is not checked in; a
- * day with one is checked in; a day with two or more is checked out. Every
- * punch on the day counts, whatever recorded it. Null when the punch fits.
+ * Whether a chosen punch fits the day. Null when it does.
+ *
+ * A day of face Check In / Check Out punches (see faceSessions) allows any
+ * number of sessions: Check In when no session is open, Check Out only when
+ * one is -- never two IN or two OUT in a row.
+ *
+ * Any other day (one with a biometric, file or manual punch, or an older face
+ * day) is computed first-in / last-out, so it keeps that rule: no punch is not
+ * checked in, one is checked in, two or more is checked out. A new Check In
+ * there would be read as the day's check-out, so it is refused. Every punch on
+ * the day counts, whatever recorded it.
  */
 export const punchTypeRefusal = (punches = [], punchType) => {
   const count = punches.length;
+  const sessions = count ? faceSessions(punches) : null;
+  if (sessions) {
+    if (punchType === 'IN' && sessions.open) return PUNCH_TYPE_REFUSAL.ALREADY_CHECKED_IN;
+    if (punchType === 'OUT' && !sessions.open) return PUNCH_TYPE_REFUSAL.ALREADY_CHECKED_OUT;
+    return null;
+  }
   if (punchType === 'IN') return count > 0 ? PUNCH_TYPE_REFUSAL.ALREADY_CHECKED_IN : null;
   if (punchType === 'OUT') {
     if (count === 0) return PUNCH_TYPE_REFUSAL.NOT_CHECKED_IN;
     if (count > 1) return PUNCH_TYPE_REFUSAL.ALREADY_CHECKED_OUT;
   }
   return null;
+};
+
+/** Where an employee's day stands for Check In / Check Out. */
+export const DAY_PUNCH_STATE = {
+  NOT_STARTED: 'NOT_STARTED',
+  CHECKED_IN: 'CHECKED_IN',
+  CHECKED_OUT: 'CHECKED_OUT',
+};
+
+/**
+ * One attendance day as Check In / Check Out shows it: where it stands, its
+ * sessions, the time worked so far (the day's computed worked minutes, so it
+ * matches reports), breaks between sessions, and which action each button
+ * would be refused with. Read from the record; nothing is stored or inferred.
+ */
+export const punchDaySummary = (record, day = record?.date ?? null) => {
+  const punches = record?.punches ?? [];
+  const log = punches.length ? faceSessions(punches) : null;
+
+  let state = DAY_PUNCH_STATE.NOT_STARTED;
+  if (log) state = log.open ? DAY_PUNCH_STATE.CHECKED_IN : DAY_PUNCH_STATE.CHECKED_OUT;
+  else if (punches.length === 1) state = DAY_PUNCH_STATE.CHECKED_IN;
+  else if (punches.length > 1) state = DAY_PUNCH_STATE.CHECKED_OUT;
+
+  let sessions = [];
+  if (log) sessions = log.sessions;
+  else if (record?.checkInAt) {
+    sessions = [{ in: record.checkInAt, out: record.checkOutAt ?? null, minutes: record.checkOutAt ? record.workedMinutes ?? 0 : null }];
+  }
+
+  return {
+    attendanceDate: day,
+    state,
+    checkedIn: state === DAY_PUNCH_STATE.CHECKED_IN,
+    checkedOut: state === DAY_PUNCH_STATE.CHECKED_OUT,
+    checkInAt: record?.checkInAt ?? null,
+    checkOutAt: record?.checkOutAt ?? null,
+    workedMinutes: record?.workedMinutes ?? 0,
+    breakMinutes: log ? log.breakMinutes : 0,
+    sessions,
+    completedSessions: log ? log.completedSessions : sessions.filter((session) => session.out).length,
+    openSince: state === DAY_PUNCH_STATE.CHECKED_IN ? sessions[sessions.length - 1]?.in ?? null : null,
+    refusals: { IN: punchTypeRefusal(punches, 'IN'), OUT: punchTypeRefusal(punches, 'OUT') },
+  };
 };
 
 /** The shift day a face punch at `time` belongs to, and that day's record (or null). */
@@ -398,8 +455,8 @@ export const facePunchDay = async (employee, time = new Date()) => {
  * `punchType` ('IN' | 'OUT') is the action the employee chose (mobile Check In
  * / Check Out). It must fit the day (punchTypeRefusal), and it is written
  * with a guarded update that adds the punch only if the day still holds the
- * punches it was checked against -- so concurrent requests cannot record a
- * second check-in or check-out. Without it (kiosk) the direction is worked out
+ * punches it was checked against -- so concurrent requests cannot record two
+ * check-ins or two check-outs in a row. Without it the direction is worked out
  * as described above.
  */
 export const ingestFacePunch = async (
@@ -607,7 +664,9 @@ export default {
   ingestFacePunch,
   facePunchDay,
   punchTypeRefusal,
+  punchDaySummary,
   PUNCH_TYPE_REFUSAL,
+  DAY_PUNCH_STATE,
   importAttendanceFile,
   buildImportTemplate,
   IMPORT_COLUMNS,

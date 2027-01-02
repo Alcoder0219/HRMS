@@ -19,6 +19,8 @@ import {
   locationPermission,
   PUNCH_ACTION_LABELS,
   PUNCH_TYPE_REFUSALS,
+  dutyMinutesNow,
+  formatDuty,
   punchTypeMessage,
   percent,
   stepPrompt,
@@ -93,7 +95,28 @@ test('Check In / Check Out: the chosen action is checked against today before th
   assert.equal(punchTypeMessage(null, 'OUT'), null);
 
   assert.deepEqual(PUNCH_ACTION_LABELS, { IN: 'Check In', OUT: 'Check Out' });
+
+  // Several sessions a day: the server says which button would be refused.
+  const checkedOut = { state: 'CHECKED_OUT', refusals: { IN: null, OUT: 'ALREADY_CHECKED_OUT' } };
+  assert.equal(punchTypeMessage(checkedOut, 'IN'), null, 'Check In again after a Check Out');
+  assert.equal(punchTypeMessage(checkedOut, 'OUT'), 'You have already checked out.');
+  const checkedIn = { state: 'CHECKED_IN', refusals: { IN: 'ALREADY_CHECKED_IN', OUT: null } };
+  assert.equal(punchTypeMessage(checkedIn, 'IN'), 'You have already checked in.');
+  assert.equal(punchTypeMessage(checkedIn, 'OUT'), null);
+  assert.equal(punchTypeMessage({ state: 'NOT_STARTED', refusals: { IN: null, OUT: 'NOT_CHECKED_IN' } }, 'OUT'), 'Please check in first.');
   PUNCH_TYPE_REFUSALS.forEach((code) => assert.notEqual(failureLabel(code), code, `labelled: ${code}`));
+});
+
+test('time worked today: completed sessions, plus the open one while checked in; never breaks', () => {
+  assert.equal(formatDuty(480), '8h 00m');
+  assert.equal(formatDuty(65), '1h 05m');
+  assert.equal(formatDuty(null), '0h 00m');
+
+  const now = new Date('2026-12-15T15:00:00+05:30').getTime();
+  assert.equal(dutyMinutesNow(null, now), 0);
+  assert.equal(dutyMinutesNow({ state: 'CHECKED_OUT', workedMinutes: 480, openSince: null }, now), 480);
+  // Two sessions done (4h), back in at 14:00: 4h + 1h so far.
+  assert.equal(dutyMinutesNow({ state: 'CHECKED_IN', workedMinutes: 240, openSince: '2026-12-15T14:00:00+05:30' }, now), 300);
 });
 
 test('data URLs are reduced to their base64 payload', () => {
