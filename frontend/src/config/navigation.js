@@ -92,6 +92,18 @@ export const NAV_GROUPS = [
         action: ACTIONS.READ,
         end: true,
       }),
+      // Check-in / check-out by face for the signed-in user: the Face
+      // Attendance tab of the existing Face Recognition page, not a second
+      // implementation. attendance:read is what the punch API asks for, and
+      // every role that can see attendance holds it.
+      live({
+        label: 'Attendance Punch',
+        to: PATHS.attendancePunch,
+        icon: FaceIcon,
+        resource: RESOURCES.ATTENDANCE,
+        action: ACTIONS.READ,
+        end: true,
+      }),
     ],
   },
 

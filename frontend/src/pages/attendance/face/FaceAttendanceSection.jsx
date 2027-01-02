@@ -37,7 +37,7 @@ const FaceAttendanceSection = ({ status, onChanged }) => {
     if (!status.available) return status.unavailableReason ?? 'Face attendance is not available right now.';
     if (!status.employee) return 'Your login is not linked to an employee record, so you cannot mark attendance here. Contact HR.';
     if (!status.employee.active) return 'Your employee record is not active, so attendance cannot be marked.';
-    if (!registration) return 'Your face is not registered yet. Register it under "Employee Face Registration" first.';
+    if (!registration) return 'Your face is not registered yet. Register it under "Employee Face Registration", or ask HR to register it for you.';
     if (registration.status === 'PENDING_APPROVAL') return 'Your face registration is awaiting HR approval.';
     if (registration.status === 'SUSPENDED') return 'Face attendance is suspended for you. Contact HR.';
     if (registration.status === 'REJECTED') {
