@@ -95,6 +95,17 @@ const loadSessions = async () => {
         spoofV2: await open(FACE_MODELS.spoofV2),
         spoofV1SE: await open(FACE_MODELS.spoofV1SE),
       };
+      // One throwaway run per model: the first inference of a session pays for
+      // WebAssembly warm-up and buffer allocation (about 40% extra on the first
+      // capture). Paying it here keeps it off an employee's punch.
+      for (const [session, dims] of [
+        [loaded.detector, [1, 3, DETECTOR_SIZE, DETECTOR_SIZE]],
+        [loaded.recognizer, [1, 3, 112, 112]],
+        [loaded.spoofV2, [1, 3, 80, 80]],
+        [loaded.spoofV1SE, [1, 3, 80, 80]],
+      ]) {
+        await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', new Float32Array(dims.reduce((a, b) => a * b, 1)), dims) });
+      }
       logger.info('Face models loaded', { ms: Date.now() - started });
       sessions = loaded;
       return loaded;
@@ -179,6 +190,17 @@ export const reviewPhoto = (image, face) => Buffer.from(jpeg.encode(geometry.cro
 /** Loads the models ahead of the first request (used by tests and warm-up). */
 export const warmUp = () => loadSessions();
 
+/**
+ * Starts loading the models without waiting -- called when someone opens a face
+ * screen, so a new server instance is ready by the time their capture arrives
+ * (the capture itself takes several seconds). Harmless if already loaded or
+ * loading; a failure here is logged by loadSessions and retried on use.
+ */
+export const preload = () => {
+  if (sessions || loading || !availability().available) return;
+  loadSessions().catch(() => undefined);
+};
+
 export default {
   availability,
   assertAvailable,
@@ -188,4 +210,5 @@ export default {
   embedding,
   reviewPhoto,
   warmUp,
+  preload,
 };

@@ -13,7 +13,7 @@ import PlaceIcon from '@mui/icons-material/PlaceOutlined';
 
 import FaceCapture from './FaceCapture.jsx';
 import { faceService } from '@services/modules/face.service.js';
-import { faceErrorMessage, locationErrorMessage, readPrecisePosition } from '@utils/faceCapture.js';
+import { faceErrorMessage, locationErrorMessage, locationPermission, readPrecisePosition } from '@utils/faceCapture.js';
 import { formatDateTime } from '@utils/format.js';
 
 /**
@@ -49,21 +49,34 @@ const FaceAttendanceSection = ({ status, onChanged }) => {
     return null;
   })();
 
+  // The GPS fix is read fresh for every punch (high accuracy, no cached fix).
+  // With location already allowed it is read while the face is captured, so
+  // the person is not kept waiting for it first; otherwise it is read before
+  // the capture, so the browser's permission dialog cannot cover the camera.
   const start = async () => {
     setError(null);
     setResult(null);
-    let fix;
-    try {
-      fix = await readPrecisePosition();
+    const permission = await locationPermission();
+    if (permission === 'denied') {
+      setError(locationErrorMessage({ code: 1 }));
+      throw new Error('location denied');
+    }
+    const reading = readPrecisePosition().then((fix) => {
       setPosition(fix);
-    } catch (locationError) {
-      setError(locationErrorMessage(locationError));
-      throw locationError;
+      return fix;
+    });
+    reading.catch(() => undefined); // handled in complete(); never unhandled meanwhile
+    if (permission !== 'granted') {
+      try {
+        await reading;
+      } catch (locationError) {
+        setError(locationErrorMessage(locationError));
+        throw locationError;
+      }
     }
     try {
       const response = await faceService.challenge('ATTEND');
-      // Carried to onComplete with the challenge; re-read at submit if it aged.
-      return { ...response.data, fix };
+      return { ...response.data, reading };
     } catch (rejection) {
       setError(faceErrorMessage(rejection));
       throw rejection;
@@ -71,8 +84,15 @@ const FaceAttendanceSection = ({ status, onChanged }) => {
   };
 
   const complete = async (challenge, frames) => {
+    let fix;
     try {
-      const response = await faceService.punch({ challengeId: challenge.challengeId, frames, location: challenge.fix });
+      fix = await challenge.reading;
+    } catch (locationError) {
+      setError(locationErrorMessage(locationError));
+      return;
+    }
+    try {
+      const response = await faceService.punch({ challengeId: challenge.challengeId, frames, location: fix });
       setResult(response.data);
       onChanged?.();
     } catch (rejection) {

@@ -103,21 +103,24 @@ const YAWS = { CENTER: [0, 0.02], LEFT: [0.06, 0.16, 0.26], RIGHT: [-0.06, -0.16
 /**
  * Frames for a challenge. Options bend one thing at a time:
  * still (no head turn), reversed (turns the wrong way), live, faces, swapTo
- * (a different person in the closing frames), width, noFaceAt (a step index).
+ * (a different person in the closing frames), width, noFaceAt (a step index),
+ * opening / closing (per-frame meta overrides for the first / last step).
  */
-const captureFor = (steps, person, { still = false, reversed = false, live, faces, swapTo, width, noFaceAt } = {}) => {
+const captureFor = (steps, person, { still = false, reversed = false, live, faces, swapTo, width, noFaceAt, opening, closing } = {}) => {
   const frames = [];
   const last = steps.length - 1;
   steps.forEach((step, index) => {
     let yaws = YAWS[step];
     if (still) yaws = yaws.map(() => 0);
     if (reversed && step !== 'CENTER') yaws = YAWS[step === 'LEFT' ? 'RIGHT' : 'LEFT'];
-    yaws.forEach((yaw) => {
+    const overrides = index === 0 ? opening : index === last ? closing : undefined;
+    yaws.forEach((yaw, at) => {
       const meta = { p: swapTo && index === last ? swapTo : person, yaw };
       if (live !== undefined) meta.live = live;
       if (faces !== undefined) meta.n = faces;
       if (width !== undefined) meta.w = width;
       if (noFaceAt === index) meta.n = 0;
+      Object.assign(meta, overrides?.[at]);
       frames.push({ step: index, image: frame(meta) });
     });
   });
@@ -901,5 +904,52 @@ describe('face recognition attendance', { skip: !reachable && 'MongoDB is not re
       await models.Role.updateOne({ code: 'EMPLOYEE' }, { $set: { permissions: employeeRole.permissions } });
       await loadRoleCache();
     }
+  });
+
+  test('39. one head turn to a random side; a frame caught settling is skipped, not fatal', async () => {
+    // The challenge: look at the camera, one turn to a random side, look back.
+    const sides = new Set();
+    for (let i = 0; i < 40; i += 1) {
+      const c = await challenge('asha');
+      assert.equal(c.steps.length, 3);
+      assert.equal(c.steps[0], 'CENTER');
+      assert.equal(c.steps[2], 'CENTER');
+      assert.ok(['LEFT', 'RIGHT'].includes(c.steps[1]));
+      assert.equal(c.steps.reduce((sum, step) => sum + c.framesPerStep[step], 0), 7);
+      sides.add(c.steps[1]);
+    }
+    assert.equal(sides.size, 2, 'both sides are asked for');
+
+    const clearWindow = async () => {
+      await models.Attendance.updateMany({ employeeId: people.asha._id }, [{ $set: { punches: { $map: { input: '$punches', in: { $mergeObjects: ['$$this', { time: { $subtract: ['$$this.time', 3_600_000] } }] } } } } }]);
+      await models.FaceProfile.updateOne({ employeeId: people.asha._id }, { $set: { lastPunchAt: new Date(Date.now() - 3_600_000) } });
+    };
+    const here = () => gps(north(OIL, 30));
+
+    // One frame of each "look at the camera" step caught mid-movement, or with
+    // no face: the usable frame carries the step.
+    await clearWindow();
+    const settling = await mobilePunch('asha', 'asha', here(), { opening: [{ yaw: 0.3 }], closing: [{}, { n: 0 }] });
+    assert.equal(settling.status, 201, JSON.stringify(settling.body));
+
+    // No usable frame in a step is still refused, with the reason that applies.
+    await clearWindow();
+    const sideways = await mobilePunch('asha', 'asha', here(), { closing: [{ yaw: 0.3 }, { yaw: -0.3 }] });
+    assert.equal(sideways.body.code, 'NOT_FRONTAL');
+    const mixed = await mobilePunch('asha', 'asha', here(), { opening: [{ n: 0 }, { w: 40 }] });
+    assert.equal(mixed.body.code, 'FACE_TOO_SMALL');
+    const empty = await mobilePunch('asha', 'asha', here(), { opening: [{ n: 0 }, { n: 0 }] });
+    assert.equal(empty.body.code, 'NO_FACE');
+
+    // Skipped frames never weaken the checks on what is kept.
+    assert.equal((await mobilePunch('asha', 'asha', here(), { opening: [{ yaw: 0.3 }], reversed: true })).body.code, 'LIVENESS_MOTION');
+    assert.equal((await mobilePunch('asha', 'asha', here(), { opening: [{ yaw: 0.3 }], still: true })).body.code, 'LIVENESS_MOTION');
+    assert.equal((await mobilePunch('asha', 'asha', here(), { opening: [{ yaw: 0.3 }], live: 0.3 })).body.code, 'SPOOF_SUSPECTED');
+    assert.equal((await mobilePunch('asha', 'asha', here(), { opening: [{ yaw: 0.3 }], swapTo: 'ben' })).body.code, 'IDENTITY_CHANGED');
+
+    // A failed head turn logs how far the head did turn -- a number, nothing biometric.
+    const motion = await models.FaceAttempt.findOne({ employeeId: people.asha._id, reason: 'LIVENESS_MOTION' }).sort({ createdAt: -1 }).lean();
+    assert.equal(typeof motion.scores.turn, 'number');
+    assert.ok(Math.abs(motion.scores.turn) < 0.05, 'a still head measures no turn');
   });
 });

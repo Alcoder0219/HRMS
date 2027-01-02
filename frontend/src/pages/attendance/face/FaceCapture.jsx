@@ -15,11 +15,11 @@ import {
   CAPTURE_WIDTH,
   JPEG_QUALITY,
   MAX_FRAME_BASE64,
-  SETTLE_MS,
-  STEP_PROMPTS,
+  CAPTURE_EXPLAINER,
   cameraErrorMessage,
   captureDurationMs,
   captureSchedule,
+  stepPrompt,
   stripDataUrl,
 } from '@utils/faceCapture.js';
 
@@ -28,8 +28,9 @@ import {
  *
  * `onStart()` is called when the person presses the button and must resolve to
  * a server challenge `{ challengeId, steps, framesPerStep }` (the parent may do
- * other work first -- reading GPS). The capture then follows the challenge's
- * random head-turn order, and `onComplete(challenge, frames)` is awaited while
+ * other work first). The capture then follows the challenge -- look at the
+ * camera, one head turn to a random side, look back -- and
+ * `onComplete(challenge, frames)` is awaited while
  * "Verifying" shows. The parent shows the outcome.
  *
  * The preview is mirrored, as people expect a selfie view to be; the frames
@@ -62,7 +63,7 @@ const FaceCapture = ({
   const [cameraState, setCameraState] = useState('starting'); // starting | ready | error
   const [cameraError, setCameraError] = useState(null);
   const [phase, setPhase] = useState('idle'); // idle | preparing | capturing | verifying
-  const [step, setStep] = useState(null);
+  const [step, setStep] = useState(null); // { step, index } of the prompt showing
   const [progress, setProgress] = useState(0);
 
   const stopCamera = () => {
@@ -144,8 +145,8 @@ const FaceCapture = ({
     for (const shot of schedule) {
       if (shot.stepIndex !== currentStep) {
         currentStep = shot.stepIndex;
-        setStep(shot.step);
-        await sleep(shot.atMs - SETTLE_MS - (performance.now() - started));
+        await sleep(shot.promptAtMs - (performance.now() - started));
+        setStep({ step: shot.step, index: shot.stepIndex });
       }
       await sleep(shot.atMs - (performance.now() - started));
       if (!mounted.current || !video.current?.videoWidth) {
@@ -224,9 +225,9 @@ const FaceCapture = ({
           >
             {phase === 'capturing' ? (
               <>
-                <PromptIcon step={step} large={large} />
+                <PromptIcon step={step?.step} large={large} />
                 <Typography variant={large ? 'h5' : 'h6'} align="center" sx={{ fontWeight: 600 }}>
-                  {STEP_PROMPTS[step] ?? 'Hold still'}
+                  {stepPrompt(step?.step, step?.index)}
                 </Typography>
               </>
             ) : (
@@ -267,7 +268,7 @@ const FaceCapture = ({
           </Button>
           {!busy && (
             <Typography variant="caption" color="text.secondary" align="center" sx={size}>
-              {hint} You will be asked to look straight ahead and turn your head left and right.
+              {hint} {CAPTURE_EXPLAINER}
             </Typography>
           )}
         </>

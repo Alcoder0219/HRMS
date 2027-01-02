@@ -31,12 +31,13 @@ Unit-wise access control applies everywhere: an HR user limited to some units on
 ```
 phone / kiosk browser                      hrms-backend (Cloud Run, same service)
 ─────────────────────                      ──────────────────────────────────────
-1. ask for a challenge  ───────────────▶   random steps: CENTER, LEFT/RIGHT (random order), CENTER
+1. ask for a challenge  ───────────────▶   steps: CENTER, one turn to a random side (LEFT or RIGHT), CENTER
                                             stored single-use, expires in 90 s, bound to user or kiosk
-2. camera: 10 JPEG frames, following
-   the on-screen prompts (≈ 8 s)
-   + GPS fix (phone only)  ─────────────▶  3. per frame: YuNet face detection (exactly one face)
-                                            4. head-turn check: yaw must move ≥ 0.12 each way
+2. camera: 7 JPEG frames, following
+   the on-screen prompts (≈ 4.7 s)
+   + GPS fix (phone only)  ─────────────▶  3. per frame: YuNet face detection (exactly one face);
+                                               each CENTER step needs ≥ 1 usable frontal frame
+                                            4. head-turn check: yaw must move ≥ 0.12 to the side asked
                                             5. passive anti-spoofing (MiniFASNet V2 + V1SE)
                                             6. same person throughout (embeddings ≥ 0.5)
                                             7. SFace 128-d embedding → compare with the approved,
@@ -59,7 +60,9 @@ All open models, run on CPU inside the existing backend with `onnxruntime-web` (
 | SFace 2021dec (OpenCV Zoo) | face embedding (recognition) | 37 MB |
 | MiniFASNet V2 / V1SE (Silent-Face) | passive anti-spoofing | 2 × 1.8 MB |
 
-Measured locally: detection 66–120 ms/frame, embedding 67–85 ms, anti-spoofing ~7 ms; one capture ≈ 1.5 s of server CPU. The models load on the first face request and add ≈ 270 MB RSS. Inference is serialised per instance.
+Measured locally: detection 66–120 ms/frame, embedding 67–85 ms, anti-spoofing ~7 ms; one 7-frame capture ≈ 1.1 s of server CPU (Cloud Run with 1 vCPU measured about 4× slower). The models load once per instance, when someone opens a face screen or starts a kiosk session (so a new instance is usually ready before the capture arrives), with one warm-up run of each model; they add ≈ 270 MB RSS. Inference is serialised per instance.
+
+**Speed.** Detection is fixed at 640×640 by the YuNet model and is about 60% of the server time, so the number of frames matters most. See §8a for the measurements behind the current design.
 
 Models are **not in git**. The Docker build downloads them from pinned URLs and verifies each SHA-256 (`scripts/fetchFaceModels.js`, list in `services/face/faceModels.js`). A wrong hash fails the build. Locally: `npm run face:models`.
 
@@ -67,8 +70,8 @@ Models are **not in git**. The Docker build downloads them from pinned URLs and 
 
 | Attack | Defence |
 |---|---|
-| Printed photo, photo on a phone screen | cannot follow the random head-turn order; passive anti-spoofing |
-| Pre-recorded video | challenge order is random per attempt and expires in 90 s; anti-spoofing on screen replay |
+| Printed photo, photo on a phone screen | cannot turn its head; passive anti-spoofing |
+| Pre-recorded video | the side to turn is random per attempt (a replay guesses right half the time, as it did with two turns in random order) and the challenge expires in 90 s; anti-spoofing on screen replay |
 | Reusing a captured request | challenge is single-use and bound to the user/kiosk |
 | Swapping faces mid-capture | opening and closing frames must be the same person |
 | Two people in frame | refused (`MULTIPLE_FACES`) |
@@ -170,6 +173,26 @@ All additive:
 - New collections: `faceprofiles`, `facekiosks`, `facechallenges` (TTL), `faceattempts` (TTL on failures).
 
 No transactions are used (consistent with the rest of the app). Double-punch races are prevented by an atomic per-profile slot and single-use challenges.
+
+## 8a. Verification speed (January 2027)
+
+Measured from production attempt logs (read-only) before the change: challenge → frames received 11.5–12.2 s (8.2 s of guided capture, the rest upload), then 8.2–8.6 s of server processing on a warm instance and 15 s on a cold one (model load). Total 15–27 s per punch, after the GPS fix, which was read first. Three of seven mobile attempts failed the second head turn ("could not see you turn your head to the right"), and four registrations failed `NOT_FRONTAL` -- under the old rule, one frame of four turned past the limit was enough.
+
+Changes, with no threshold or model changed:
+
+| | Before | After |
+|---|---|---|
+| Challenge | look, turn both ways (random order), look | look, one turn to a random side, look back |
+| Frames / payload | 10 / ≈ 520 KB | 7 / ≈ 375 KB |
+| Guided capture | 8.2 s | 4.7 s |
+| Server CPU per capture (local) | 1.64 s | 1.14 s (−30%) |
+| GPS | read before the capture | read during it when location is already allowed (before it otherwise, so the permission dialog cannot cover the camera) |
+| Model load | on the first capture | when the face screen opens, plus a warm-up run |
+| CENTER frames | every one must be frontal | at least one per CENTER step; the others are left out of recognition |
+
+A failed head turn now logs how far the head did turn (`scores.turn`, same units as `FACE_MIN_YAW_DELTA`), so that threshold can be judged from real attempts.
+
+**Cloud Run.** The service runs with `--cpu=1 --memory=1Gi --min-instances=0 --concurrency=80`. Inference is single-threaded WebAssembly, so more vCPUs do not speed up one capture, but concurrency 80 with serialised inference queues punches at shift change. Options, each needing approval: `--min-instances=1` (no cold start or model load on a punch; costs an always-on instance), `--cpu-boost` (faster cold starts), and a lower concurrency for this service. Check CPU and memory use under Cloud Run → hrms-backend → Metrics (Container CPU / memory utilisation, request latency) before choosing.
 
 ## 8. Before go-live
 

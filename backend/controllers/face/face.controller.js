@@ -21,10 +21,16 @@ const paginated = (res, { items, total, page, limit }) => ApiResponse.paginated(
 
 /* ------------------------------------------------------------ employee -- */
 
-export const myStatus = asyncHandler(async (req, res) => ApiResponse.ok(res, await faceAttendance.myStatus(req)));
+// Opening a face screen starts loading the models on this instance, so a new
+// instance is ready by the time the capture (several seconds) arrives.
+export const myStatus = asyncHandler(async (req, res) => {
+  engine.preload();
+  return ApiResponse.ok(res, await faceAttendance.myStatus(req));
+});
 
 export const challenge = asyncHandler(async (req, res) => {
   engine.assertAvailable();
+  engine.preload();
   return ApiResponse.ok(res, await verification.createChallenge({ purpose: req.body.purpose, subject: `user:${req.user.id}` }));
 });
 
