@@ -100,6 +100,8 @@ export const faceErrorMessage = (rejection) => {
   if (!rejection) return 'Something went wrong. Please try again.';
   if (rejection.status === 0) return 'Could not reach the server. Check your internet connection and try again.';
   if (rejection.status === 429) return 'Too many attempts. Wait a minute and try again.';
+  // The server hides the text of 5xx errors, so name this one here.
+  if (rejection.code === 'FACE_UNAVAILABLE') return 'Face recognition is not available on the server right now. Please contact HR or IT.';
   return rejection.message || 'Something went wrong. Please try again.';
 };
 

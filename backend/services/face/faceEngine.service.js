@@ -8,6 +8,7 @@ import env from '../../config/env.js';
 import logger from '../../config/logger.js';
 import ApiError from '../../utils/ApiError.js';
 import geometry from '../../helpers/faceGeometry.helper.js';
+import { templateKeyProblem } from '../../helpers/faceCrypto.helper.js';
 import { FACE_MODELS } from './faceModels.js';
 
 /**
@@ -49,6 +50,12 @@ export const availability = () => {
   if (env.isProduction && !env.face.templateKey) {
     return { available: false, reason: 'Face attendance is not configured on this server (no template key).' };
   }
+  // A key that is set but unusable must stop the flow here, at the challenge,
+  // not after the employee has gone through the whole capture.
+  const keyProblem = templateKeyProblem();
+  if (keyProblem) {
+    return { available: false, reason: 'Face attendance is not configured correctly on this server (invalid template key).', detail: keyProblem };
+  }
   const missing = Object.values(FACE_MODELS).filter((model) => !fs.existsSync(modelPath(model)));
   if (missing.length) {
     return { available: false, reason: 'Face recognition models are not installed on this server.' };
@@ -58,7 +65,10 @@ export const availability = () => {
 
 export const assertAvailable = () => {
   const state = availability();
-  if (!state.available) throw new ApiError(503, state.reason, { code: 'FACE_UNAVAILABLE' });
+  if (!state.available) {
+    if (state.detail) logger.error('Face attendance unavailable', { reason: state.detail });
+    throw new ApiError(503, state.reason, { code: 'FACE_UNAVAILABLE' });
+  }
 };
 
 const loadSessions = async () => {

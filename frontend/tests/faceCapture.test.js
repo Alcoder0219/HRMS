@@ -56,6 +56,8 @@ test('API failures read as sentences; the server\'s own message wins', () => {
   assert.match(faceErrorMessage({ status: 0 }), /internet/);
   assert.match(faceErrorMessage({ status: 429 }), /Too many/);
   assert.equal(faceErrorMessage({ status: 422, message: 'You are 350 m from Camel Oil.' }), 'You are 350 m from Camel Oil.');
+  // The server masks 5xx text as "Internal server error"; an unavailable engine is named instead.
+  assert.match(faceErrorMessage({ status: 503, code: 'FACE_UNAVAILABLE', message: 'Internal server error' }), /not available/);
   assert.equal(failureLabel('OUTSIDE_RADIUS'), 'Outside unit radius');
   assert.equal(failureLabel('SOMETHING_NEW'), 'SOMETHING_NEW');
   assert.equal(percent(0.934), '93%');
