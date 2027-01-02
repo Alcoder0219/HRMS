@@ -4,11 +4,11 @@ import assert from 'node:assert/strict';
 /**
  * Several face Check In / Check Out sessions in a day.
  *
- * Pure engine tests: a day of face punches that alternate IN, OUT, IN, OUT...
- * is worked time = the sum of its sessions; every other day -- biometric,
- * mixed, older face days -- is graded first in / last out exactly as before,
- * which is what payroll (status, overtime) has always read. Pinned to the
- * production zone.
+ * Pure engine tests: a day of face Check In / Check Out punches is worked
+ * time = the sum of its sessions; older face days (IN, OUT, OUT, OUT) grade as
+ * they always did; biometric and mixed days are graded first in / last out
+ * exactly as before, which is what payroll (status, overtime) has always
+ * read. Pinned to the production zone.
  */
 
 process.env.TZ = 'Asia/Kolkata';
@@ -152,11 +152,36 @@ describe('historical and other days are graded exactly as before', () => {
     assert.equal(day(mixed).workedMinutes, 540);
   });
 
-  test('an older face day (IN, OUT, OUT, OUT) stays first in / last out', () => {
+  test('an older face day (IN, OUT, OUT, OUT) grades exactly as before, and allows Check In again', () => {
     const older = [face(TUESDAY, '09:00', 'IN'), face(TUESDAY, '13:00', 'OUT'), face(TUESDAY, '15:00', 'OUT'), face(TUESDAY, '18:00', 'OUT')];
-    assert.equal(faceSessions(older), null);
-    assert.equal(day(older).workedMinutes, 540);
-    assert.equal(punchTypeRefusal(older, 'IN'), 'ALREADY_CHECKED_IN', 'no new session on a day read first in / last out');
+    const asBefore = day([door(TUESDAY, '09:00', 'IN'), door(TUESDAY, '18:00', 'OUT')]);
+    const result = day(older);
+    for (const key of ['workedMinutes', 'breakMinutes', 'status', 'lateMinutes', 'earlyGoingMinutes', 'overtimeMinutes']) {
+      assert.equal(result[key], asBefore[key], key);
+    }
+    assert.equal(String(result.checkOutAt), String(at(TUESDAY, '18:00')), 'the last of the run of OUTs');
+    assert.deepEqual(faceSessions(older).sessions.map((s) => s.minutes), [540]);
+    assert.equal(punchTypeRefusal(older, 'IN'), null, 'latest punch is a Check Out: Check In again');
+    assert.equal(punchTypeRefusal(older, 'OUT'), 'ALREADY_CHECKED_OUT');
+
+    // The production case: IN 14:10, OUT 14:13, 14:19, 14:50 -- 40 minutes, then a new session.
+    const today = [face(TUESDAY, '14:10', 'IN'), face(TUESDAY, '14:13', 'OUT'), face(TUESDAY, '14:19', 'OUT'), face(TUESDAY, '14:50', 'OUT')];
+    assert.equal(day(today).workedMinutes, 40);
+    assert.equal(punchTypeRefusal(today, 'IN'), null);
+    const again = [...today, face(TUESDAY, '15:30', 'IN')];
+    assert.equal(punchTypeRefusal(again, 'IN'), 'ALREADY_CHECKED_IN');
+    assert.equal(punchTypeRefusal(again, 'OUT'), null, 'Check Out after the new Check In');
+    const closed = [...again, face(TUESDAY, '16:30', 'OUT')];
+    assert.equal(day(closed).workedMinutes, 40 + 60, 'both sessions; the 14:50-15:30 break is not work');
+    assert.equal(day(closed).breakMinutes, 40);
+    assert.equal(punchTypeRefusal(closed, 'IN'), null);
+    assert.equal(punchTypeRefusal(closed, 'OUT'), 'ALREADY_CHECKED_OUT');
+  });
+
+  test('two face Check Ins in a row are not read as sessions (cannot be recorded; graded as before)', () => {
+    const doubled = [face(TUESDAY, '09:00', 'IN'), face(TUESDAY, '09:30', 'IN'), face(TUESDAY, '18:00', 'OUT')];
+    assert.equal(faceSessions(doubled), null);
+    assert.equal(day(doubled).workedMinutes, 540);
   });
 
   test('face punches starting with OUT are not sessions', () => {
